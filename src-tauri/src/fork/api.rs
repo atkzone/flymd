@@ -259,3 +259,52 @@ fn dispatch(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Val
         other => Err(format!("未知方法: {other}")),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn norm_root_unifies_separators_and_trailing_slash() {
+        let a = norm_root(r"C:\Lib\Notes");
+        let b = norm_root("C:/Lib/Notes");
+        assert_eq!(a, b, "反斜杠/正斜杠应归一到同一 key");
+        assert_eq!(
+            norm_root("C:/Lib/Notes/"),
+            norm_root("C:/Lib/Notes"),
+            "尾斜杠应被裁掉"
+        );
+        if cfg!(windows) {
+            assert_eq!(a, norm_root("c:/lib/NOTES"), "Windows 下大小写应忽略");
+        }
+    }
+
+    #[test]
+    fn hash8_is_stable_and_short() {
+        let h1 = root_hash8("C:/Lib/Notes");
+        let h2 = root_hash8(r"C:\Lib\Notes");
+        assert_eq!(h1, h2, "同一目录不同写法必须落到同一个索引库文件");
+        assert_eq!(h1.len(), 8, "hash 长度应为 8 位十六进制");
+        assert!(h1.chars().all(|c| c.is_ascii_hexdigit()));
+        assert_ne!(h1, root_hash8("C:/Lib/Other"), "不同目录不能撞同一个库");
+    }
+
+    #[test]
+    fn non_local_roots_are_detected() {
+        assert!(is_non_local("content://com.android.providers/document/1"));
+        assert!(is_non_local("file:///storage/emulated/0/notes"));
+        assert!(is_non_local("HTTP://example.com/lib"));
+        assert!(!is_non_local("C:/Lib/Notes"));
+        assert!(!is_non_local("/home/u/lib"));
+    }
+
+    #[test]
+    fn payload_helpers_are_lenient() {
+        let p = json!({ "root": "C:/Lib", "limit": 7, "query": "abc" });
+        assert_eq!(payload_str(&p, "root"), "C:/Lib");
+        assert_eq!(payload_str(&p, "missing"), "");
+        assert_eq!(payload_usize(&p, "limit", 30), 7);
+        assert_eq!(payload_usize(&p, "missing", 30), 30);
+    }
+}

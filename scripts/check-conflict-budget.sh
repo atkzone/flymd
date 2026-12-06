@@ -38,6 +38,7 @@ declare -A BUDGET=(
   ["src-tauri/src/main.rs"]=8
   ["src-tauri/Cargo.toml"]=6
   ["src/ui/quickSearch.ts"]=40
+  ["src/main.ts"]=12
   ["src/core/libraryFs.ts"]=0
   ["src-tauri/tauri.conf.json"]=0
 )

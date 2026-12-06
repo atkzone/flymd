@@ -78,6 +78,8 @@ import { listDirOnce } from './core/libraryFs'
 import { normSep, isInside, ensureDir, moveFileSafe, renameFileSafe, normalizePath, readTextFileAnySafe, writeTextFileAnySafe } from './core/fsSafe'
 import { getLibrarySort, setLibrarySort, type LibSortMode } from './core/librarySort'
 import { createQuickSearch } from './ui/quickSearch'
+// fork 自有：本地搜索索引预热（失败静默，不影响原逻辑）
+import { warmIndex } from './fork/indexedSearch'
 import { createCustomTitleBar, removeCustomTitleBar, applyWindowDecorationsCore } from './modes/focusMode'
 import {
   toggleFocusMode,
@@ -5585,10 +5587,16 @@ async function syncTemporaryLibraryRootForOpenedPath(path: string): Promise<void
   }
 }
 
+// fork: 库首次被解析到时后台预热搜索索引，让第一次打开搜索面板就是索引结果
+const _forkWarmed = new Set<string>()
+function forkWarmOnce(root: string | null): void {
+  if (root && !_forkWarmed.has(root)) { _forkWarmed.add(root); void warmIndex(root) }
+}
+
 async function getLibraryRoot(): Promise<string | null> {
   if (temporaryLibraryRoot) return temporaryLibraryRoot
   // 统一通过 utils 获取当前激活库（兼容 legacy）
-  try { return await getActiveLibraryRoot() } catch { return null }
+  try { const r = await getActiveLibraryRoot(); forkWarmOnce(r); return r } catch { return null }
 }
 
 async function setLibraryRoot(p: string) {
