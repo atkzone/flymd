@@ -1755,7 +1755,10 @@ async fn list_dir_any(path: String) -> Result<Vec<FlymdDirEntryLite>, String> {
   Ok(entries)
 }
 
-fn main() {
+// fork: 改成 `run()` 以便 Tauri 移动端（Android）注册 mobile_entry_point；
+// 桌面二进制仍由文件末尾的 `main()` 调用，行为不变。
+#[cfg_attr(mobile, tauri::mobile_entry_point)]
+pub fn run() {
   #[cfg(target_os = "linux")]
   init_linux_render_env();
 
@@ -2884,4 +2887,9 @@ fn match_macos_assets(assets: &[GhAsset]) -> (Option<&GhAsset>, Option<&GhAsset>
     }
   }
   (x64, arm)
+}
+
+// 桌面端入口：保持原有可执行产物不变
+fn main() {
+  run();
 }

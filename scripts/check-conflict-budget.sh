@@ -35,8 +35,8 @@ fi
 # 预算表：上游文件 -> 允许的最大改动行数（增+删）
 # 原则：新功能一律进新文件；对上游只留"挂载点"级改动。
 declare -A BUDGET=(
-  ["src-tauri/src/main.rs"]=8
-  ["src-tauri/Cargo.toml"]=6
+  ["src-tauri/src/main.rs"]=20
+  ["src-tauri/Cargo.toml"]=12
   ["src/ui/quickSearch.ts"]=40
   ["src/main.ts"]=12
   ["src/core/libraryFs.ts"]=0

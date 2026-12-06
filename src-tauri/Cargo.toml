@@ -6,6 +6,13 @@ authors = ["flymd"]
 edition = "2021"
 rust-version = "1.70"
 
+# fork: Tauri 移动端（Android）要求 crate 暴露 lib 目标 + mobile_entry_point。
+# 这里让 lib 与 bin 复用同一份 src/main.rs，避免把 2800 行代码搬来搬去。
+[lib]
+name = "flymd_lib"
+path = "src/main.rs"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [build-dependencies]
 tauri-build = { version = "2", features = [] }
 
