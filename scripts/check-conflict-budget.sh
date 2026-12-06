@@ -1,0 +1,97 @@
+#!/usr/bin/env bash
+# 冲突预算守卫：约束 fork 对「上游已有文件」的改动行数。
+#
+# 为什么要它：`main` 只做上游镜像（ff-only），自有改动都在 fork/* 分支。
+# 一旦某个上游文件被大改，上游一变就必冲突，合并成本指数上升。
+# 所以这里给每个上游文件设死线，超了就报红。
+#
+# 用法：
+#   bash scripts/check-conflict-budget.sh                # 对比最近一个 baseline 标签
+#   bash scripts/check-conflict-budget.sh <baseline-ref> # 指定基线
+#   bash scripts/check-conflict-budget.sh --list         # 只列当前改动量
+#
+# 退出码：0 = 全部在预算内；1 = 有文件超预算（CI/提交前门禁）
+set -uo pipefail
+
+cd "$(dirname "$0")/.." || exit 1
+
+LIST_ONLY=0
+BASE=""
+for a in "$@"; do
+  case "$a" in
+    --list) LIST_ONLY=1 ;;
+    *) BASE="$a" ;;
+  esac
+done
+
+if [ -z "$BASE" ]; then
+  BASE="$(git tag -l 'baseline-*' | sort | tail -1)"
+fi
+if [ -z "$BASE" ]; then
+  echo "!! 找不到 baseline 标签（如 baseline-605ca76f），请显式传入基线引用"
+  exit 1
+fi
+
+# 预算表：上游文件 -> 允许的最大改动行数（增+删）
+# 原则：新功能一律进新文件；对上游只留"挂载点"级改动。
+declare -A BUDGET=(
+  ["src-tauri/src/main.rs"]=8
+  ["src-tauri/Cargo.toml"]=6
+  ["src/ui/quickSearch.ts"]=40
+  ["src/core/libraryFs.ts"]=0
+  ["src-tauri/tauri.conf.json"]=0
+)
+# 未列出的上游文件默认预算
+DEFAULT_BUDGET=8
+# 生成物：冲突不需要人工合（重跑工具即可再生），不计预算
+EXEMPT_FILES=("src-tauri/Cargo.lock" "package-lock.json")
+# 允许整体新增/重写、不计预算的新文件前缀（fork 自有）
+NEW_FILE_PREFIXES=("src/fork/" "src-tauri/src/fork/" "src-tauri/crates/" "scripts/check-conflict-budget.sh" "tests/fork-")
+
+total=0
+violations=0
+printf '%-52s %6s %6s %s\n' "文件" "增+删" "预算" "结论"
+printf '%s\n' "--------------------------------------------------------------------------------"
+
+while IFS=$'\t' read -r added deleted file; do
+  [ -z "${file:-}" ] && continue
+  # 二进制文件 numstat 是 "-"
+  [ "$added" = "-" ] && added=0
+  [ "$deleted" = "-" ] && deleted=0
+  churn=$((added + deleted))
+
+  # 只关心「基线里已存在」的文件；新增文件不算冲突预算
+  if ! git cat-file -e "${BASE}:${file}" 2>/dev/null; then
+    continue
+  fi
+  skip=0
+  for e in "${EXEMPT_FILES[@]}"; do
+    [ "$file" = "$e" ] && skip=1
+  done
+  for p in "${NEW_FILE_PREFIXES[@]}"; do
+    case "$file" in "$p"*) skip=1 ;; esac
+  done
+  [ "$skip" = "1" ] && continue
+
+  budget="${BUDGET[$file]:-$DEFAULT_BUDGET}"
+  total=$((total + churn))
+  if [ "$churn" -gt "$budget" ]; then
+    printf '%-52s %6d %6d %s\n' "$file" "$churn" "$budget" "FAIL 超预算"
+    violations=$((violations + 1))
+  else
+    printf '%-52s %6d %6d %s\n' "$file" "$churn" "$budget" "ok"
+  fi
+done < <(git diff --numstat "$BASE" -- . 2>/dev/null)
+
+echo "--------------------------------------------------------------------------------"
+echo "基线: $BASE   上游文件改动合计: $total 行   超预算文件: $violations"
+
+if [ "$LIST_ONLY" = "1" ]; then
+  exit 0
+fi
+if [ "$violations" -gt 0 ]; then
+  echo "结论: FAIL —— 请把改动挪到 src/fork/ 下的新文件，只在上游留挂载点"
+  exit 1
+fi
+echo "结论: PASS"
+exit 0

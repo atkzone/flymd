@@ -13,6 +13,10 @@ use chrono::{DateTime, Utc};
 use std::time::Duration;
 use std::sync::OnceLock;
 
+// fork 自有能力（本地搜索索引 / 未来 LAN P2P）：全部逻辑集中在 src/fork/ 下，
+// 本文件只留这一个 mod 声明与 handler 里的一项注册，便于跟上游合并。
+mod fork;
+
 #[cfg(target_os = "linux")]
 fn init_linux_render_env() {
   #[link(name = "X11")]
@@ -1840,7 +1844,9 @@ fn main() {
       get_cli_args,
       get_platform,
       get_virtual_screen_size,
-      open_as_sticky_note
+      open_as_sticky_note,
+      // ==== fork 自有命令（单入口分发，见 src/fork/api.rs）====
+      fork::api::fork_api
     ])
     .setup(|app| {
       init_startup_log(&app.handle());

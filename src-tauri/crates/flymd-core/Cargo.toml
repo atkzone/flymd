@@ -1,0 +1,16 @@
+[package]
+name = "flymd-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "flymd fork: local full-text index + (future) LAN P2P core, no tauri dependency"
+
+[dependencies]
+# bundled：把 SQLite C 源码一起编进来，不依赖系统 sqlite3，Android/Windows 行为一致
+rusqlite = { version = "0.32", features = ["bundled"] }
+walkdir = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+
+# 注意：不要在子 crate 里写 [profile.*]（只会被忽略并告警），profile 统一由
+# 上游 src-tauri/Cargo.toml 决定。

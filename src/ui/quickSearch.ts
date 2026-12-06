@@ -6,6 +6,9 @@
 
 import { readTextFileLines } from '@tauri-apps/plugin-fs'
 import { listAllFiles, type LibEntry } from '../core/libraryFs'
+// fork 自有：SQLite 本地索引（失败会返回 null，自动回退到上方原实现）
+import { indexedFulltextSearch, loadLibraryFiles } from '../fork/indexedSearch'
+import { plainSnippet } from '../fork/searchRank'
 
 export type QuickSearchMode = 'file' | 'fulltext' | 'semantic'
 
@@ -297,6 +300,30 @@ export function createQuickSearch(deps: QuickSearchDeps) {
     fulltextScannedLines = new Map()
     fulltextHitPaths = new Set()
     fulltextFastStopped = false
+
+    // fork：本地 FTS5 索引命中就直接出结果（毫秒级），不再串行 readTextFileLines。
+    // 索引不可用 / 零命中时保持原「快速扫描」路径，行为与上游一致。
+    showStatus('全文检索：查询本地索引…', { showDeep: false, showCancel: true })
+    const idxT0 = Date.now()
+    const idxHits = await indexedFulltextSearch(rootAbs, query, 40)
+    if (curToken !== token) return
+    if (idxHits && idxHits.length > 0) {
+      items = idxHits.map((h) => ({
+        kind: 'fulltext',
+        name: h.name,
+        path: h.absPath,
+        relPath: relPathFromRoot(h.absPath, rootAbs),
+        snippet: plainSnippet(h.snippet),
+      }))
+      fulltextHitPaths = new Set(idxHits.map((h) => h.absPath))
+      searching = false
+      showStatus(
+        `全文检索：索引命中 ${idxHits.length} 篇（${Date.now() - idxT0}ms；回车打开，可深度搜索扫原文）`,
+        { showDeep: true, showCancel: false },
+      )
+      render()
+      return
+    }
 
     const mdFiles = (files || []).filter((f) => /\.(md|markdown|txt)$/i.test(f.name || ''))
     const total = mdFiles.length
@@ -621,7 +648,9 @@ export function createQuickSearch(deps: QuickSearchDeps) {
       return
     }
     rootAbs = root
-    files = await listAllFiles(root)
+    // fork：优先读本地索引（一次 IPC），索引没建好时回退全树遍历并在后台补建
+    const indexed = await loadLibraryFiles(root)
+    files = indexed ?? (await listAllFiles(root))
     render()
   }
 
