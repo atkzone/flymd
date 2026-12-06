@@ -6,6 +6,7 @@
 // - 后续 `p2p` 局域网同步也放这里，保证可以脱离 Tauri 单测
 pub mod fs;
 pub mod search;
+pub mod trash;
 
 pub use fs::{FileEntry, WalkResult};
 pub use search::{Hit, Index, Mode, Status, SyncStats};

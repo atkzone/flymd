@@ -323,6 +323,7 @@ fn dispatch_open_file_event<R: tauri::Runtime>(app: &tauri::AppHandle<R>, path: 
     std::thread::spawn(move || {
       std::thread::sleep(std::time::Duration::from_millis(500));
       let _ = win_clone.emit("open-file", path_clone);
+      #[cfg(desktop)]
       let _ = win_clone.set_focus();
     });
   }
@@ -1768,8 +1769,10 @@ pub fn run() {
     .plugin(tauri_plugin_fs::init())
     .plugin(tauri_plugin_store::Builder::default().build())
     .plugin(tauri_plugin_opener::init())
-    .plugin(tauri_plugin_http::init())
-    .plugin(tauri_plugin_window_state::Builder::default().build());
+    .plugin(tauri_plugin_http::init());
+
+  #[cfg(desktop)]
+  let builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
 
   #[cfg(target_os = "macos")]
   let builder = builder.plugin(init_macos_open_plugin());
@@ -1898,7 +1901,7 @@ pub fn run() {
             let _ = win_clone.show();
           });
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(all(desktop, not(target_os = "windows")))]
         {
           let _ = win.show();
           let _ = win.set_focus();
@@ -2684,7 +2687,7 @@ async fn get_pending_open_path(state: State<'_, PendingOpenPath>) -> Result<Opti
 async fn move_to_trash(path: String) -> Result<(), String> {
   // 使用 trash crate 跨平台移动到回收站
   tauri::async_runtime::spawn_blocking(move || {
-    trash::delete(path).map_err(|e| format!("move_to_trash error: {e}"))
+    flymd_core::trash::move_to_trash(&path)
   })
   .await
   .map_err(|e| format!("join error: {e}"))??;
@@ -2759,8 +2762,6 @@ async fn android_create_document(_filename: String, _mime_type: String) -> Resul
   {
     // TODO: 实现 JNI 调用 Intent ACTION_CREATE_DOCUMENT
     // 返回 content:// URI
-    let _ = filename;
-    let _ = mime_type;
     Err("android_create_document: JNI implementation pending".into())
   }
   #[cfg(not(target_os = "android"))]
@@ -2775,7 +2776,6 @@ async fn android_read_uri(_uri: String) -> Result<String, String> {
   {
     // TODO: 实现 JNI 调用 ContentResolver.openInputStream
     // 读取 URI 内容并返回文本
-    let _ = uri;
     Err("android_read_uri: JNI implementation pending".into())
   }
   #[cfg(not(target_os = "android"))]
@@ -2790,8 +2790,6 @@ async fn android_write_uri(_uri: String, _content: String) -> Result<(), String>
   {
     // TODO: 实现 JNI 调用 ContentResolver.openOutputStream
     // 写入内容到 URI
-    let _ = uri;
-    let _ = content;
     Err("android_write_uri: JNI implementation pending".into())
   }
   #[cfg(not(target_os = "android"))]
@@ -2806,7 +2804,6 @@ async fn android_persist_uri_permission(_uri: String) -> Result<(), String> {
   {
     // TODO: 实现 JNI 调用 takePersistableUriPermission
     // 持久化 URI 访问权限
-    let _ = uri;
     Err("android_persist_uri_permission: JNI implementation pending".into())
   }
   #[cfg(not(target_os = "android"))]

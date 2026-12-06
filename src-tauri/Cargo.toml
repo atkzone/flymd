@@ -36,7 +36,6 @@ hex = "0.4"
 chrono = { version = "0.4", default-features = false, features = ["std"] }
 aws-config = { version = "1", features = ["rt-tokio", "behavior-version-latest"] }
 aws-sdk-s3 = { version = "1", features = ["rt-tokio"] }
-trash = "3"
 futures-util = "0.3"
 # fork 自有核心逻辑（本地全文索引，未来 P2P）：纯 Rust，无 tauri 依赖，可独立单测
 flymd-core = { path = "crates/flymd-core" }

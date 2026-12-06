@@ -35,7 +35,10 @@ fi
 # 预算表：上游文件 -> 允许的最大改动行数（增+删）
 # 原则：新功能一律进新文件；对上游只留"挂载点"级改动。
 declare -A BUDGET=(
-  ["src-tauri/src/main.rs"]=20
+  # main.rs：搜索挂载点(8) + 移动端移植(27) —— 上游 Android 支持本身是桩，
+  # 桌面独占的 window-state 插件 / set_focus / show / 桩函数里的 `let _ = 原名;`
+  # 全部要就地打 cfg 或删掉，这些改动天然只能落在 main.rs，故放宽到 60。
+  ["src-tauri/src/main.rs"]=60
   ["src-tauri/Cargo.toml"]=12
   ["src/ui/quickSearch.ts"]=40
   ["src/main.ts"]=12

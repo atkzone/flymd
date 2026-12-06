@@ -1666,7 +1666,6 @@ dependencies = [
  "tauri-plugin-store",
  "tauri-plugin-window-state",
  "tokio",
- "trash",
  "url",
  "windows 0.58.0",
 ]
@@ -1678,6 +1677,7 @@ dependencies = [
  "rusqlite",
  "serde",
  "serde_json",
+ "trash",
  "walkdir",
 ]
 

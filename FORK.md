@@ -33,14 +33,16 @@ git checkout fork/dev && git rebase main                       # 或 merge main
 bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 ```
 
-当前上游文件改动（合计 51 行）：
+当前上游文件改动（合计 86 行，门禁 `PASS`，2026-12-06 实测）：
 
-| 文件 | 改动 | 内容 |
-|---|---|---|
-| `src-tauri/src/main.rs` | 8 行 | `mod fork;` + handler 注册 `fork::api::fork_api` |
-| `src-tauri/Cargo.toml` | 2 行 | path 依赖 `flymd-core` |
-| `src/main.ts` | 10 行 | `getLibraryRoot` 里预热索引 |
-| `src/ui/quickSearch.ts` | 31 行 | `show()` 读索引清单；`runFulltextFast` 先查索引 |
+| 文件 | 改动 | 预算 | 内容 |
+|---|---|---|---|
+| `src-tauri/src/main.rs` | 35 行 | 60 | `mod fork;` + `fork_api` 注册 + 移动端移植（桌面独占插件/`set_focus`/`show` 打 `cfg`、上游 Android 桩函数里多余的 `let _ =`） |
+| `src-tauri/Cargo.toml` | 10 行 | 12 | path 依赖 `flymd-core`；`trash` 依赖下沉到 core |
+| `src/main.ts` | 10 行 | 12 | `getLibraryRoot` 里预热索引 |
+| `src/ui/quickSearch.ts` | 31 行 | 40 | `show()` 读索引清单；`runFulltextFast` 先查索引 |
+
+> `main.rs` 预算从 20 放宽到 60：移动端移植只能落在这个文件，属结构性改动，不是功能蔓延。
 
 ## 3. 新增了什么
 

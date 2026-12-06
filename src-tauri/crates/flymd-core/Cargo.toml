@@ -12,5 +12,10 @@ walkdir = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 
+# 移到回收站：桌面三端用 trash crate；Android 没有回收站语义，
+# 这里按目标平台裁剪掉，避免 trash 3.x 在 android 上根本没有 platform 模块而编译失败。
+[target.'cfg(not(target_os = "android"))'.dependencies]
+trash = "3"
+
 # 注意：不要在子 crate 里写 [profile.*]（只会被忽略并告警），profile 统一由
 # 上游 src-tauri/Cargo.toml 决定。
