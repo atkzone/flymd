@@ -1,0 +1,14 @@
+{
+  "id": "blinko-snap",
+  "name": "Blinko 集成",
+  "version": "1.2.0",
+  "author": "flyMD",
+  "description": "深度集成 Blinko：发送文章、从列表选择拉取、同步本地目录，并生成可登录的 Blinko 门户文档",
+  "i18n": {
+    "en": {
+      "name": "Blinko Integration",
+      "description": "Deep Blinko integration for sending articles, selecting notes to pull, syncing them locally, and generating a login portal document."
+    }
+  },
+  "main": "main.js"
+}

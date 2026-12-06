@@ -1,0 +1,429 @@
+{
+  "version": 1,
+  "updatedAt": "2026-03-15T00:00:00Z",
+  "ttlSeconds": 3600,
+  "items": [
+    {
+      "homepage": "https://github.com/TGU-HansJack/typecho-publisher-flymd",
+      "name": "Typecho Publisher",
+      "description": "发布到 Typecho",
+      "author": "HansJack",
+      "id": "typecho-publisher-flymd",
+      "category": "发布/同步",
+      "install": {
+        "ref": "TGU-HansJack/typecho-publisher-flymd@http",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/TGU-HansJack/flymd-halo",
+      "name": "Halo Publisher",
+      "description": "发布到 Halo",
+      "author": "HansJack",
+      "id": "flymd-halo",
+      "category": "发布/同步",
+      "install": {
+        "ref": "TGU-HansJack/flymd-halo@main",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "AI 助手",
+      "description": "AI 助手",
+      "author": "飞速MarkDown",
+      "id": "ai-assistant",
+      "featured": true,
+      "category": "AI",
+      "rank": 1,
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/ai-assistant/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "批量导出 PDF",
+      "description": "一次选择多个文档并批量导出为 PDF",
+      "author": "飞速MarkDown",
+      "id": "batch-pdf",
+      "category": "文档工具",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/batch-pdf/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "PDF 高精度解析",
+      "description": "使用大模型高精度识别解析 PDF 为 Markdown 或 docx，支持手写、布局、公式和表格识别。",
+      "author": "flyMD",
+      "id": "pdf2doc",
+      "featured": true,
+      "category": "文档工具",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/pdf2doc/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "MinerU PDF/图片解析",
+      "description": "使用 MinerU 官方 API 对本地 PDF / 图片发起解析，返回结果压缩包链接。",
+      "author": "flyMD",
+      "id": "mineru",
+      "category": "文档工具",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/mineru/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "Blinko",
+      "description": "右键菜单一键将当前内容发送到 Blinko",
+      "author": "flyMD",
+      "id": "blinko-snap",
+      "category": "发布/同步",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/blinko-snap/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/gerrampard/dinox-sync",
+      "name": "Dinox 同步",
+      "description": "将 flyMD 文档同步到 Dinox 笔记软件",
+      "author": "saimax",
+      "id": "dinox-sync",
+      "category": "发布/同步",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/gerrampard/dinox-sync/main/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/gerrampard/flymd-wenyan-plugin",
+      "name": "微信公众号格式化",
+      "description": "将 Markdown 转换为微信公众号适配的美化格式，支持多种主题选择",
+      "author": "saimax",
+      "id": "flymd-wenyan",
+      "category": "发布/同步",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/gerrampard/flymd-wenyan-plugin/main/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "Markdown 表格助手",
+      "description": "插入 Markdown 表格，并在所见模式中插入表格行与列",
+      "author": "flyMD",
+      "id": "markdown-table",
+      "featured": true,
+      "rank": 3,
+      "category": "编辑增强",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/markdown-table/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "编辑器增强",
+      "description": "编辑器增强：在空行输入“/”启用指令，快速插入内容",
+      "author": "xxtui",
+      "id": "editor-enhancer",
+      "featured": true,
+      "category": "编辑增强",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/editor-enhancer/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "协同编辑",
+      "description": "连接协同服务器的简单多人协同插件",
+      "author": "flyMD",
+      "id": "local-collab-os",
+      "category": "协同/版本",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/local-collab-os/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "xxtui 待办推送",
+      "description": "扫描当前文档中的未完成待办并推送到 xxtui",
+      "author": "飞速MarkDown & XXTUI",
+      "id": "xxtui-todo-push",
+      "featured": true,
+      "rank": 2,
+      "category": "发布/同步",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/xxtui-todo-push/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/xf959211192/telegraph-image-flymd",
+      "name": "Telegraph 图床上传",
+      "description": "粘贴/拖拽图片自动上传 Telegraph-Image 并插入 Markdown 外链",
+      "author": "",
+      "id": "telegraph-image-flymd",
+      "category": "图床上传",
+      "install": {
+        "ref": "xf959211192/telegraph-image-flymd@main",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/qqxt/flymd-web-uploader",
+      "name": "简单图床 easyImage2.0上传工具",
+      "description": "通过配置 URL、参数名和 JsonPath，将本地图片上传到任何自定义 Web API。",
+      "author": "qqxt",
+      "id": "flymd-web-uploader",
+      "category": "图床上传",
+      "install": {
+        "ref": "qqxt/flymd-web-uploader@main",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "PicList 图床上传",
+      "description": "通过本地 PicList 内置 HTTP 服务器上传本地图片，并将 Markdown 中的本地路径替换为图床外链。",
+      "author": "flyMD",
+      "id": "piclist-uploader",
+      "category": "图床上传",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/piclist-uploader/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "图床相册",
+      "description": "查看并管理通过内置图床上传的图片，支持复制链接、插入当前文档以及删除远端对象。",
+      "author": "flyMD",
+      "id": "s3-gallery",
+      "category": "图床上传",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/s3-gallery/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/TGU-HansJack/flyshow",
+      "name": "Flyshow 一键发布",
+      "description": "将当前笔记列表以 Markdown 形式推送到 Flyshow 服务端，一键生成可在线访问的静态站点，支持自定义主题和多端访问。",
+      "author": "HansJack",
+      "id": "flyshow",
+      "category": "发布/同步",
+      "install": {
+        "ref": "TGU-HansJack/flyshow@main",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "Typecho 博文管理",
+      "description": "从 Typecho 拉取博文列表并下载为本地 Markdown，支持按时间 / 分类筛选，同时支持从当前文档覆盖远端文章。",
+      "author": "flyMD",
+      "id": "typecho-manager",
+      "featured": true,
+      "category": "发布/同步",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/typecho-manager/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/Vita0519/AI-Copywriting-All-Rounder",
+      "name": "小红书文案生成",
+      "description": "接入 AI，内置小红书爆款风格，支持一键润色、扩写与自定义提示词模板。",
+      "author": "Vita0519",
+      "id": "xhs-copywriter",
+      "category": "AI",
+      "install": {
+        "ref": "Vita0519/AI-Copywriting-All-Rounder@main",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "Word/Excel 导入工具",
+      "description": "从本地 Word / Excel 文件解析并导入为 Markdown。",
+      "author": "flyMD",
+      "id": "office-importer",
+      "category": "文档工具",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/office-importer/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "Git 版本管理",
+      "description": "为当前库和文档提供 Git 快照与历史查看侧栏，并支持一键回滚到指定版本。",
+      "author": "flyMD",
+      "id": "git-history",
+      "category": "协同/版本",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/git-history/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "双向链接（Backlinks）",
+      "description": "基于 [[标题]] 语法自动建立笔记之间的正向/反向链接，并提供反向链接侧边面板与 AI 关联推荐。",
+      "author": "flyMD",
+      "id": "flymd-backlinks",
+      "featured": true,
+      "category": "知识管理",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/backlinks-plugin/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "关系图谱（Graph View）",
+      "description": "基于双向链接索引的关系图谱视图，将当前文档作为中心展示局部关系网络。",
+      "author": "flyMD",
+      "id": "flymd-graph-view",
+      "featured": true,
+      "category": "知识管理",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/graph-view/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "文档脑图（Markmap）",
+      "description": "将当前 Markdown 文档渲染为 Markmap 风格脑图，右侧停靠预览；支持全屏遮挡查看、导出 SVG/PNG；点击节点跳转文档位置。",
+      "author": "flyMD",
+      "id": "doc-mindmap",
+      "featured": true,
+      "category": "知识管理",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/doc-mindmap/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "白板视图",
+      "description": "在可视化画布上摆放 Markdown 笔记节点并建立简单连接。",
+      "author": "flyMD",
+      "id": "whiteboard-view",
+      "category": "知识管理",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/whiteboard/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "智能悬浮工具条",
+      "description": "提供可拖拽且可吸附到顶部的悬浮工具条，并支持自定义标题快捷键等编辑增强功能。",
+      "author": "flyMD",
+      "id": "floating-toolbar",
+      "category": "编辑增强",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/floating-toolbar/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "AutoYAML 元数据",
+      "description": "自动为当前文档补全 YAML 前置信息，可选调用 AI 助手生成标签和摘要。",
+      "author": "flyMD",
+      "id": "autoyaml",
+      "category": "文档工具",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/autoyaml/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "属性视图",
+      "description": "基于 YAML 元数据和标签的属性查询与列表视图",
+      "author": "flyMD",
+      "id": "property-view",
+      "category": "知识管理",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/property-view/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "笔记与任务日历",
+      "description": "提供日记、会议记录、读书笔记等常用模板，并集成任务总览与简单日历视图，基于 YAML 前置信息与 TODO 语法构建规范化笔记与时间视图。",
+      "author": "flyMD",
+      "id": "note-templates",
+      "category": "文档工具",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/note-templates/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "AI 小说引擎",
+      "description": "AI小说生成工具，新用户注册赠送50万字符",
+      "author": "flyMD",
+      "id": "ai-novel",
+      "featured": true,
+      "category": "AI",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/ai-novel/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/flyhunterl/flymd",
+      "name": "flymd-RAG 知识库索引",
+      "description": "为本地 Markdown/TXT 构建向量索引，提供语义检索（RAG 基础能力），可与 AI 写作助手联动使用。",
+      "author": "flyMD",
+      "id": "flymd-RAG",
+      "featured": true,
+      "category": "AI",
+      "install": {
+        "ref": "https://raw.githubusercontent.com/flyhunterl/flymd/main/public/plugins/flymd-RAG/manifest.json",
+        "type": "manifest"
+      }
+    },
+    {
+      "homepage": "https://github.com/afoovo/flymd-translate-selection",
+      "name": "翻译选中文本",
+      "description": "选中文本后显示按钮或右键菜单，一键翻译选中的内容。",
+      "author": "afo",
+      "id": "flymd-translate-selection",
+      "category": "编辑增强",
+      "install": {
+        "ref": "afoovo/flymd-translate-selection@master",
+        "type": "github"
+      }
+    },
+    {
+      "homepage": "https://github.com/TGU-HansJack/additional-suffix-plugin",
+      "name": "后缀扩展（ASP）",
+      "description": "通过插件声明额外后缀的展示与打开策略",
+      "author": "HansJack",
+      "id": "additional-suffix-plugin",
+      "category": "编辑增强",
+      "install": {
+        "ref": "TGU-HansJack/additional-suffix-plugin@main",
+        "type": "github"
+      }
+    }
+  ]
+}

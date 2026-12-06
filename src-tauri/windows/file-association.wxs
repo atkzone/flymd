@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<Wix xmlns="http://schemas.microsoft.com/wix/2006/wi">
+  <Fragment>
+    <DirectoryRef Id="INSTALLDIR">
+      <Component Id="FileAssociationIconOverrides" Guid="*">
+        <!-- 只覆写 FlyMD 自己的 ProgID，别污染系统通用类型名 -->
+        <RegistryKey Root="HKLM" Key="Software\Classes\flymd.markdown\DefaultIcon">
+          <RegistryValue
+            Type="string"
+            Value="&quot;[INSTALLDIR]resources\file-association.ico&quot;"
+            KeyPath="yes"
+          />
+        </RegistryKey>
+        <RegistryKey Root="HKLM" Key="Software\Classes\flymd.pdf\DefaultIcon">
+          <RegistryValue
+            Type="string"
+            Value="&quot;[INSTALLDIR]resources\file-association.ico&quot;"
+          />
+        </RegistryKey>
+      </Component>
+    </DirectoryRef>
+  </Fragment>
+</Wix>

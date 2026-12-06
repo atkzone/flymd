@@ -1,0 +1,15 @@
+{
+  "id": "mineru",
+  "name": "MinerU PDF/图片解析",
+  "version": "0.1.1",
+  "author": "flyMD",
+  "description": "使用 MinerU 官方 API，对 PDF / 图片进行解析。",
+  "i18n": {
+    "en": {
+      "name": "MinerU PDF/Image Parser",
+      "description": "Use the official MinerU API to parse PDF and image files."
+    }
+  },
+  "main": "main.js",
+  "minHostVersion": "0.3.5"
+}

@@ -1,0 +1,16 @@
+{
+  "id": "s3-gallery",
+  "name": "图床相册",
+  "version": "0.1.8",
+  "author": "flyMD",
+  "description": "查看并管理通过内置图床上传的图片，支持复制链接、插入当前文档以及删除远端对象。",
+  "i18n": {
+    "en": {
+      "name": "Image Gallery",
+      "description": "Browse and manage images uploaded via the built-in image host: copy links, insert into documents, and delete remote objects."
+    }
+  },
+  "main": "main.js",
+  "homepage": "https://github.com/flyhunterl/flymd",
+  "repository": "https://github.com/flyhunterl/flymd"
+}

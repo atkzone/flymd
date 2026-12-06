@@ -1,0 +1,20 @@
+{
+  "id": "ai-assistant",
+  "name": "AI 助手",
+  "version": "0.4.8",
+  "author": "flyMD",
+  "description": "多供应商 AI 写作助手",
+  "i18n": {
+    "en": {
+      "name": "AI Assistant",
+      "description": "Multi-provider AI writing assistant"
+    }
+  },
+  "homepage": "https://github.com/flyhunterl/flymd",
+  "main": "main.js",
+  "assets": [
+    "Flymdnew.png",
+    "Powered-by-dark.png",
+    "Powered-by-light.png"
+  ]
+}
