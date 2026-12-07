@@ -56,7 +56,8 @@ test('directory listing bounds recursive probes and keeps unprobed folders visib
   const source = `${readFileSync(fileTreePath, 'utf8')}\nexport { listDir, isRelevantWatchEvent };`
   const fileTree = loadCommonJs(transpile(source), fileURLToPath(fileTreePath), {
     require(id) {
-      if (id === '@tauri-apps/plugin-fs') return fsApi
+      // fileTree 的 fs 来源已切到 content:// 透明桥；这里等价于原来对 plugin-fs 的桩
+      if (id === '@tauri-apps/plugin-fs' || id === './core/fsBridge') return fsApi
       if (id === './i18n') return { t: (key) => key }
       if (id === './core/pathCompare') return pathCompare
       throw new Error(`Unexpected import: ${id}`)
@@ -78,7 +79,7 @@ test('changes under ignored cache directories do not schedule a full tree refres
   const source = `${readFileSync(fileTreePath, 'utf8')}\nexport { isRelevantWatchEvent };`
   const fileTree = loadCommonJs(transpile(source), fileURLToPath(fileTreePath), {
     require(id) {
-      if (id === '@tauri-apps/plugin-fs') return {}
+      if (id === '@tauri-apps/plugin-fs' || id === './core/fsBridge') return {}
       if (id === './i18n') return { t: (key) => key }
       if (id === './core/pathCompare') return pathCompare
       throw new Error(`Unexpected import: ${id}`)

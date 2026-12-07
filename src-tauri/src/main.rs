@@ -1774,6 +1774,10 @@ pub fn run() {
   #[cfg(desktop)]
   let builder = builder.plugin(tauri_plugin_window_state::Builder::default().build());
 
+  // Android：注册 fork 自有的 SAF 插件（Kotlin 源码在 src-tauri/mobile/android/）
+  #[cfg(target_os = "android")]
+  let builder = builder.plugin(fork::mobile::saf_plugin());
+
   #[cfg(target_os = "macos")]
   let builder = builder.plugin(init_macos_open_plugin());
 
@@ -1852,7 +1856,9 @@ pub fn run() {
       get_virtual_screen_size,
       open_as_sticky_note,
       // ==== fork 自有命令（单入口分发，见 src/fork/api.rs）====
-      fork::api::fork_api
+      fork::api::fork_api,
+      // ==== fork 移动端 SAF 单入口（见 src/fork/mobile.rs）====
+      fork::mobile::android_fs
     ])
     .setup(|app| {
       init_startup_log(&app.handle());

@@ -41,8 +41,13 @@ declare -A BUDGET=(
   ["src-tauri/src/main.rs"]=60
   ["src-tauri/Cargo.toml"]=12
   ["src/ui/quickSearch.ts"]=40
-  ["src/main.ts"]=12
-  ["src/core/libraryFs.ts"]=0
+  # main.ts：移动端落地点 —— fs 导入切桥(2) + 选库目录走平台入口(8)
+  ["src/main.ts"]=24
+  # libraryFs：只换 fs 来源（readDir/stat 从桥来），逻辑一行没改
+  ["src/core/libraryFs.ts"]=4
+  # platform.ts：上游这份文件本身就是「Android 走 SAF」的空壳（android_* invoke 桩），
+  # 我们的改动就是把它填实：选择器/读写/持久化授权全部改成真实 SAF 调用。
+  ["src/platform.ts"]=70
   ["src-tauri/tauri.conf.json"]=0
 )
 # 未列出的上游文件默认预算

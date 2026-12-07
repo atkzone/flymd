@@ -33,16 +33,23 @@ git checkout fork/dev && git rebase main                       # 或 merge main
 bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 ```
 
-当前上游文件改动（合计 86 行，门禁 `PASS`，2026-12-06 实测）：
+当前上游文件改动（合计 179 行，门禁 `PASS`，2026-12-07 实测）：
 
 | 文件 | 改动 | 预算 | 内容 |
 |---|---|---|---|
-| `src-tauri/src/main.rs` | 35 行 | 60 | `mod fork;` + `fork_api` 注册 + 移动端移植（桌面独占插件/`set_focus`/`show` 打 `cfg`、上游 Android 桩函数里多余的 `let _ =`） |
+| `src-tauri/src/main.rs` | 41 行 | 60 | `mod fork;` + `fork_api`/`android_fs` 注册 + 移动端移植（桌面独占插件/`set_focus`/`show` 打 `cfg`、上游 Android 桩函数里多余的 `let _ =`） |
 | `src-tauri/Cargo.toml` | 10 行 | 12 | path 依赖 `flymd-core`；`trash` 依赖下沉到 core |
-| `src/main.ts` | 10 行 | 12 | `getLibraryRoot` 里预热索引 |
+| `src/main.ts` | 18 行 | 24 | `getLibraryRoot` 预热索引；fs 导入切桥；选库目录走 `pickDirectory()` |
+| `src/platform.ts` | 57 行 | 70 | 上游这份文件本身就是「Android 走 SAF」的空壳，这里把它填实 |
 | `src/ui/quickSearch.ts` | 31 行 | 40 | `show()` 读索引清单；`runFulltextFast` 先查索引 |
+| `src/fileTree.ts` | 3 行 | 8 | fs 导入切桥 |
+| `src/core/libraryFs.ts` | 2 行 | 4 | fs 导入切桥（逻辑未改） |
+| `src/core/fsSafe.ts` | 2 行 | 8 | fs 导入切桥 |
+| `src/platform-integration.ts` | 2 行 | 8 | 挂 Android 库入口 |
+| `src/ui/librarySettingsDialog.ts` | 8 行 | 8 | 选库目录走 `pickDirectory()` |
 
-> `main.rs` 预算从 20 放宽到 60：移动端移植只能落在这个文件，属结构性改动，不是功能蔓延。
+> `main.rs` 预算 20 → 60、`platform.ts` 8 → 70：前者是移动端移植的唯一落点，后者上游写的就是 SAF 桩，
+> 属结构性改动，不是功能蔓延。`main.ts`/`libraryFs` 的放宽只是「换 fs 来源」的一两行。
 
 ## 3. 新增了什么
 
@@ -50,12 +57,43 @@ bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 src-tauri/crates/flymd-core/     # 纯 Rust（无 tauri 依赖，可独立单测）
   src/fs.rs                      #   walkdir 一次遍历（替代前端逐条 stat）
   src/search.rs                  #   SQLite + FTS5 索引 / 增量同步 / 检索
+  src/trash.rs                   #   回收站（Android 上明确报不支持）
   tests/index.rs                 #   16 条集成测试 + 4000 文件基准
 src-tauri/src/fork/api.rs        # 单入口命令 fork_api(method, payload)
-src/fork/{searchRank,forkApi,indexedSearch}.ts
-tests/fork-search.test.mjs       #   10 条前端断言（含"必须能回退"契约）
+src-tauri/src/fork/mobile.rs     # 单入口命令 android_fs(method, payload) + Kotlin 插件注册
+src-tauri/mobile/android/…       #   SafPlugin.kt 真源码（gen/ 被 gitignore，构建前同步）
+src/fork/{searchRank,forkApi,indexedSearch,androidLibrary}.ts
+src/core/{androidUri,bridgeCore,fsBridge}.ts   # content:// 透明桥
+tests/android-saf.test.mjs       #   18 条前端断言（虚拟路径 + 桥行为）
+scripts/android-build.sh          # Android 一键构建
+scripts/android/install-saf-plugin.sh          # Kotlin 源码同步进 gen/
+scripts/android/vendor-gradle-modules.sh       # Gradle 模块去跨盘
 scripts/check-conflict-budget.sh  # 冲突预算门禁
 ```
+
+### android_fs 方法表（Android SAF）
+
+| method | payload | 返回 |
+|---|---|---|
+| `pickDirectory` | — | `{uri, name}`（ACTION_OPEN_DOCUMENT_TREE，取消时 `uri=null`） |
+| `pickDocument` | — | `{uri, name}`（ACTION_OPEN_DOCUMENT） |
+| `createDocument` | `{filename, mimeType}` | `{uri, name}`（ACTION_CREATE_DOCUMENT） |
+| `listDir` | `{uri}` | `{entries: [{name, uri, isDir, size, mtimeMs}]}` |
+| `stat` | `{uri}` | `{exists, isDir, name, size, mtimeMs}` |
+| `exists` | `{uri}` | `{exists}` |
+| `readText` / `writeText` | `{uri}` / `{uri, content}` | `{content}` / `{}` |
+| `createFile` / `mkdir` | `{parentUri, name, mime?}` | `{uri, name}` |
+| `rename` / `remove` | `{uri, newName}` / `{uri}` | `{uri, name}` / `{}` |
+| `persistPermission` | `{uri}` | `{}` |
+
+### Android 库路径模型（为什么不直接把 SAF URI 丢给上游代码）
+
+SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文件的 URI。所以：
+
+- 库根记成**虚拟路径** `content://<authority>/tree/<treeDocId>[/<子目录>/<文件名>…]`，可拼接、可前缀比较；
+- `bridgeCore` 维护「虚拟目录 → 子项(名字→真实 URI)」缓存，读写时逐段解析；
+- 读写删改都在 `src/core/fsBridge.ts` 里按 `content://` 前缀分流，桌面路径仍原样交给 `plugin-fs`；
+- 系统「打开单个文件」返回的树外 URI（`content://auth/document/…`）自动按透明 URI 处理，不走走查。
 
 ### fork_api 方法表
 
@@ -83,13 +121,12 @@ scripts/check-conflict-budget.sh  # 冲突预算门禁
 
 1. **首次建索引**：4000 文件约 1.8s（release）。启动时会预热，首次打开面板可能仍是原路径。
 2. **PDF** 只索引文件名，不抽正文。
-3. **Android 尚未打通**（本轮实测，四道墙已破三道）：
-   - 上游无 lib 目标 → 已加 `[lib] path="src/main.rs"` + `run()`/`mobile_entry_point`（bin 行为不变）；
-   - `--apk` 是布尔参数（`--apk true`）；`beforeBuildCommand` 需要 PATH 里有 `node_modules/.bin`；
-   - **卡在 aws-lc-sys 交叉编译**：cmake 生成器/ABI 与 NDK toolchain 打架，env 版 `ANDROID_ABI` 不生效。
-     要解开必须动依赖（换 rustls 的 `ring` 后端）或 fork aws-lc-sys 的 build.rs。
-   - 另外 `main` 分支 SAF 命令仍是 `JNI implementation pending` 桩：即使编出 APK 也打不开本地文件，
-     真实可用性属于 `mobile-port` 线。
+3. **Android**：APK 已能出（arm64），SAF 已真实实现（目录选择 / 列目录 / 读写 / 建删改名 / 持久化授权）。
+   仍未做：
+   - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；
+   - 未签名（release-unsigned，装前需 `apksigner` 或用 debug 签名）；
+   - 桌面端专有能力在 Android 上仍是空操作：索引预热（`fork_api` 只吃本地路径）、WebDAV 同步、文件监听；
+   - 二进制文件（图片粘贴/导出 PDF）在 SAF 上走的是文本通道，会失真。
 4. **索引清理**：换库目录会各留一份 db，暂无过期清理。
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
 6. **构建时间代价**：加了 `[lib]` 后 `flymd` crate 会编两遍（lib + bin），release+LTO 从 ~4.5min 涨到 ~15min。

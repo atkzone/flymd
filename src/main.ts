@@ -26,7 +26,7 @@ import { setWysiwygPreload } from './wysiwyg/v2/silentTransition'
 // Tauri 对话框：使用 ask 提供原生确认，避免浏览器 confirm 在关闭事件中失效
 import { open, save, ask } from '@tauri-apps/plugin-dialog'
 import { showThreeButtonDialog } from './dialog'
-import { readTextFile, writeTextFile, readDir, stat, readFile, mkdir  , rename, remove, writeFile, exists, copyFile } from '@tauri-apps/plugin-fs'
+import { readTextFile, writeTextFile, readDir, stat, readFile, mkdir  , rename, remove, writeFile, exists, copyFile } from './core/fsBridge'
 import { Store } from '@tauri-apps/plugin-store'
 import { open as openFileHandle, BaseDirectory } from '@tauri-apps/plugin-fs'
 // Tauri v2 插件 opener 的导出为 openUrl / openPath，不再是 open
@@ -36,6 +36,7 @@ import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { convertFileSrc, invoke } from '@tauri-apps/api/core'
 import { appLocalDataDir } from '@tauri-apps/api/path'
 import fileTree from './fileTree'
+import { pickDirectory } from './platform'
 import type { AnyUploaderConfig } from './uploader/types'
 import { uploadImageToCloud } from './uploader/upload'
 import { parseUploaderConfigEnabledOnly, parseUploaderConfigForManagement } from './uploader/storeConfig'
@@ -7783,9 +7784,10 @@ async function centerWindow(): Promise<void> {
 
 async function pickLibraryRoot(): Promise<string | null> {
   try {
-    const sel = await open({ directory: true, multiple: false } as any)
+    // Android 上 pickDirectory 走 SAF 树选择器；桌面端仍是目录对话框
+    const sel = await pickDirectory()
     if (!sel) return null
-    const p = normalizePath(sel)
+    const p = normalizePath(sel.path)
     if (!p) return null
     await setLibraryRoot(p)
     return p

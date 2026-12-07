@@ -47,6 +47,8 @@ node scripts/ensure-icons.cjs
 # Tauri 生成的 4 个 Gradle 模块在 cargo registry（可能在 C: 盘）上：Kotlin 编译跨盘必崩、
 # 且产物会写回只读 registry 目录。复制进工程再用 settings.gradle 覆盖目录。
 bash "$REPO_ROOT/scripts/android/vendor-gradle-modules.sh"
+# SAF 插件源码（gen/ 被 gitignore，真源码在 src-tauri/mobile/android/）
+bash "$REPO_ROOT/scripts/android/install-saf-plugin.sh"
 if [ "${FLYMD_CLEAN:-0}" = "1" ]; then
   rm -rf "$REPO_ROOT/src-tauri/gen/android/app/build" "$REPO_ROOT/src-tauri/gen/android/build" 2>/dev/null || true
 fi

@@ -7,6 +7,7 @@ import { getWebdavSyncConfigForLibrary, setWebdavSyncConfigForLibrary, openWebda
 import { openRenameDialog } from './linkDialogs'
 import { ask, open } from '@tauri-apps/plugin-dialog'
 import { normalizePath as normalizeFsPath } from '../core/fsSafe'
+import { pickDirectory } from '../platform'
 
 type Opts = {
   // 通知外部刷新 UI（例如库侧栏的库列表）
@@ -51,11 +52,10 @@ async function confirmDialog(message: string, title: string): Promise<boolean> {
 
 async function pickLibraryRoot(): Promise<string | null> {
   try {
-    if (typeof open !== 'function') return null
-    const sel = await open({ directory: true, multiple: false } as any)
+    // Android 走 SAF 树选择器（返回 content:// 树 URI），桌面走目录对话框
+    const sel = await pickDirectory()
     if (!sel) return null
-    const raw = Array.isArray(sel) ? (sel[0] || '') : sel
-    const p = String(normalizeFsPath(raw) || '').trim()
+    const p = String(normalizeFsPath(sel.path) || '').trim()
     return p || null
   } catch {
     return null

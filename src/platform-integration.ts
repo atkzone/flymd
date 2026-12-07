@@ -5,6 +5,7 @@
 
 import { isMobile, getPlatform, openFileDialog, saveFileDialog, readFile, writeFile, type FileRef, addRecentFile } from './platform'
 import { initMobileUI, openDrawer } from './mobile'
+import { initAndroidLibraryEntry } from './fork/androidLibrary'
 
 // 全局状态：当前打开的文件引用
 let currentFileRef: FileRef | null = null
@@ -15,6 +16,7 @@ export async function initPlatformIntegration(): Promise<void> {
   if (isMobile()) {
     initMobileUI()
     setupFABListeners()
+    initAndroidLibraryEntry()
     console.log('[Platform] Mobile UI initialized')
   }
 

@@ -6,7 +6,7 @@
 
 import { invoke } from '@tauri-apps/api/core'
 import { open, save } from '@tauri-apps/plugin-dialog'
-import { readTextFile, writeTextFile } from '@tauri-apps/plugin-fs'
+import { isContentUri, readTextFile, writeTextFile, safCall } from './core/fsBridge'
 
 // 平台类型
 export type Platform = 'windows' | 'linux' | 'macos' | 'android' | 'unknown'
@@ -42,9 +42,10 @@ export async function openFileDialog(): Promise<FileRef | null> {
 
   if (platform === 'android') {
     try {
-      const uri = await invoke<string>('android_pick_document')
-      // 从 URI 提取文件名（简化处理）
-      const name = uri.split('/').pop() || 'document.md'
+      const picked = await safCall('pickDocument')
+      const uri = String(picked?.uri || '')
+      if (!uri) return null // 用户取消
+      const name = String(picked?.name || uri.split('/').pop() || 'document.md')
       return { path: uri, name, platform }
     } catch (e) {
       console.error('Android pick document failed:', e)
@@ -71,11 +72,13 @@ export async function saveFileDialog(defaultName: string = 'untitled.md'): Promi
 
   if (platform === 'android') {
     try {
-      const uri = await invoke<string>('android_create_document', {
+      const created = await safCall('createDocument', {
         filename: defaultName,
-        mimeType: 'text/markdown'
+        mimeType: 'text/markdown',
       })
-      return { path: uri, name: defaultName, platform }
+      const uri = String(created?.uri || '')
+      if (!uri) return null // 用户取消
+      return { path: uri, name: String(created?.name || defaultName), platform }
     } catch (e) {
       console.error('Android create document failed:', e)
       return null
@@ -96,31 +99,39 @@ export async function saveFileDialog(defaultName: string = 'untitled.md'): Promi
 
 // 读取文件（跨平台）
 export async function readFile(ref: FileRef): Promise<string> {
-  if (ref.platform === 'android') {
-    return await invoke<string>('android_read_uri', { uri: ref.path })
-  } else {
-    return await readTextFile(ref.path)
-  }
+  // 桥内部按 `content://` 前缀决定走 SAF 还是插件；不重复判断平台
+  return await readTextFile(ref.path)
 }
 
 // 写入文件（跨平台）
 export async function writeFile(ref: FileRef, content: string): Promise<void> {
-  if (ref.platform === 'android') {
-    await invoke('android_write_uri', { uri: ref.path, content })
-  } else {
-    await writeTextFile(ref.path, content)
+  await writeTextFile(ref.path, content)
+}
+
+/**
+ * 选一个目录（Android 用 SAF 树选择器）。桌面端返回目录路径。
+ * 用于「把某个文件夹作为文档库」——Android 上这是打开本地库的唯一入口。
+ */
+export async function pickDirectory(): Promise<{ path: string; name: string } | null> {
+  const platform = await getPlatform()
+  if (platform === 'android') {
+    const picked = await safCall('pickDirectory')
+    const uri = String(picked?.uri || '')
+    if (!uri) return null
+    return { path: uri, name: String(picked?.name || '') }
   }
+  const sel = await open({ directory: true, multiple: false } as any)
+  if (!sel || typeof sel !== 'string') return null
+  return { path: sel, name: sel.split(/[\\/]/).filter(Boolean).pop() || sel }
 }
 
 // 持久化 URI 权限（Android 专用）
 export async function persistUriPermission(uri: string): Promise<void> {
-  const platform = await getPlatform()
-  if (platform === 'android') {
-    try {
-      await invoke('android_persist_uri_permission', { uri })
-    } catch (e) {
-      console.warn('Failed to persist URI permission:', e)
-    }
+  if (!isContentUri(uri)) return
+  try {
+    await safCall('persistPermission', { uri })
+  } catch (e) {
+    console.warn('Failed to persist URI permission:', e)
   }
 }
 

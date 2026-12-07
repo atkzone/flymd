@@ -1,4 +1,5 @@
-import { readDir, stat, mkdir, rename, remove, exists, writeTextFile, writeFile, readFile, watch } from '@tauri-apps/plugin-fs'
+import { readDir, stat, mkdir, rename, remove, exists, writeTextFile, writeFile, readFile } from './core/fsBridge'
+import { watch } from '@tauri-apps/plugin-fs'
 import { t } from './i18n'
 import { isPathInside } from './core/pathCompare'
 

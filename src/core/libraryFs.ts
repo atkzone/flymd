@@ -1,6 +1,6 @@
 // 文档库文件系统扫描逻辑（与 UI 解耦，只关心路径和类型）
 
-import { readDir, stat } from '@tauri-apps/plugin-fs'
+import { readDir, stat } from './fsBridge'
 
 export type LibEntry = { name: string; path: string; isDir: boolean }
 

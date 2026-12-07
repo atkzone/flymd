@@ -6,3 +6,4 @@
 // - 后续加 P2P 方法不用再改 main.rs；
 // - 前端只需一个 `invoke('fork_api', { method, payload })` 封装。
 pub mod api;
+pub mod mobile;

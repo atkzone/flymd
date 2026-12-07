@@ -1,0 +1,64 @@
+// 文件系统桥（生产接线）：桌面走 @tauri-apps/plugin-fs，Android SAF 走 android_fs 命令。
+//
+// 上游代码里的 `import { readDir, ... } from '@tauri-apps/plugin-fs'` 换成从这里导入即可，
+// 调用签名保持一致 —— 判断分支在 core/bridgeCore.ts 里按「路径是不是 content://」决定。
+
+import { invoke } from '@tauri-apps/api/core'
+import {
+  readDir as fsReadDir,
+  stat as fsStat,
+  exists as fsExists,
+  mkdir as fsMkdir,
+  rename as fsRename,
+  remove as fsRemove,
+  readTextFile as fsReadTextFile,
+  writeTextFile as fsWriteTextFile,
+  readFile as fsReadFile,
+  writeFile as fsWriteFile,
+  copyFile as fsCopyFile,
+} from '@tauri-apps/plugin-fs'
+import { createFsBridge } from './bridgeCore'
+
+export { isContentUri } from './androidUri'
+
+/**
+ * 调 Kotlin SafPlugin 的唯一通路。
+ *
+ * 失败时把后端错误原样抛出（前端能看到「目录不允许写入」这类真实原因），
+ * 而不是吞成 undefined —— SAF 的失败几乎都和权限/目录可写性有关，静默失败最难查。
+ */
+export const safCall = async (method: string, payload: Record<string, unknown> = {}): Promise<any> => {
+  return await invoke('android_fs', { method, payload })
+}
+
+const bridge = createFsBridge({
+  saf: safCall,
+  desktop: {
+    readDir: (p, o) => fsReadDir(p as any, o as any),
+    stat: (p) => fsStat(p as any),
+    exists: (p) => fsExists(p as any),
+    mkdir: (p, o) => fsMkdir(p as any, o as any),
+    rename: (a, b) => fsRename(a as any, b as any),
+    remove: (p, o) => fsRemove(p as any, o as any),
+    readTextFile: (p) => fsReadTextFile(p as any),
+    writeTextFile: (p, c, o) => fsWriteTextFile(p as any, c, o as any),
+    readFile: (p) => fsReadFile(p as any),
+    writeFile: (p, d, o) => fsWriteFile(p as any, d as any, o as any),
+    copyFile: (a, b, o) => fsCopyFile(a as any, b as any, o as any),
+  },
+})
+
+export const readDir = bridge.readDir
+export const stat = bridge.stat
+export const exists = bridge.exists
+export const mkdir = bridge.mkdir
+export const rename = bridge.rename
+export const remove = bridge.remove
+export const readTextFile = bridge.readTextFile
+export const writeTextFile = bridge.writeTextFile
+export const readFile = bridge.readFile
+export const writeFile = bridge.writeFile
+export const copyFile = bridge.copyFile
+
+/** 供 SAF 相关 UI 复用 */
+export { bridge as fsBridge }

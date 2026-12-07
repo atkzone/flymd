@@ -1,6 +1,6 @@
 // 通用文件系统安全操作封装（与 UI 解耦，只做路径与读写）
 
-import { mkdir, rename, readFile, writeFile, remove } from '@tauri-apps/plugin-fs'
+import { mkdir, rename, readFile, writeFile, remove } from './fsBridge'
 import { invoke } from '@tauri-apps/api/core'
 import { isPathInside } from './pathCompare'
 
