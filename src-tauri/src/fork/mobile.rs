@@ -28,6 +28,8 @@ pub const SAF_METHODS: &[&str] = &[
   "exists",
   "readText",
   "writeText",
+  "readBytes",
+  "writeBytes",
   "createFile",
   "mkdir",
   "remove",
@@ -108,6 +110,38 @@ pub async fn android_fs(method: String, payload: Option<Value>) -> Result<Value,
 mod tests {
   use super::*;
 
+  /// Kotlin 真源码（构建前由 scripts/android/install-saf-plugin.sh 同步进 gen/android）。
+  /// 用 include_str! 而不用 fs::read：路径写错会直接编译失败，不会静默跳过断言。
+  const SAF_KT: &str =
+    include_str!("../../mobile/android/app/src/main/java/com/flymd/saf/SafPlugin.kt");
+
+  #[test]
+  fn whitelist_and_kotlin_commands_stay_in_sync() {
+    // 双向对齐：白名单里每个方法，Kotlin 必须有同名 @Command；
+    // Kotlin 里每个 @Command，白名单里也必须有 —— 漏一边就是「真机上莫名不支持」。
+    for m in SAF_METHODS {
+      assert!(
+        SAF_KT.contains(&format!("fun {m}(invoke: Invoke)")),
+        "Kotlin 里找不到 @Command 方法: {m}"
+      );
+    }
+    let kotlin_commands = SAF_KT.matches("@Command").count();
+    assert_eq!(
+      kotlin_commands,
+      SAF_METHODS.len(),
+      "Kotlin @Command 数量与 Rust 白名单不一致（Kotlin={kotlin_commands}, Rust={}）",
+      SAF_METHODS.len()
+    );
+  }
+
+  #[test]
+  fn binary_channel_is_whitelisted() {
+    // 二进制保真的前提：这两个方法必须能穿透到 Kotlin，否则图片/PDF 会退回文本通道被烧坏。
+    assert!(is_supported_method("readBytes"));
+    assert!(is_supported_method("writeBytes"));
+    assert!(SAF_KT.contains("Base64.NO_WRAP"), "readBytes 必须用无换行 base64");
+  }
+
   #[test]
   fn whitelist_covers_every_kotlin_command() {
     // 与 SafPlugin.kt 的 @Command 方法逐一对应；少一个就会有功能在真机上莫名其妙失败。
@@ -120,6 +154,8 @@ mod tests {
       "exists",
       "readText",
       "writeText",
+      "readBytes",
+      "writeBytes",
       "createFile",
       "mkdir",
       "remove",
@@ -128,7 +164,7 @@ mod tests {
     ] {
       assert!(is_supported_method(m), "白名单缺方法: {m}");
     }
-    assert_eq!(SAF_METHODS.len(), 13, "新增方法要同步更新这条断言");
+    assert_eq!(SAF_METHODS.len(), 15, "新增方法要同步更新这条断言");
   }
 
   #[test]

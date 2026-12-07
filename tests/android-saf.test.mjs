@@ -38,7 +38,8 @@ function loadTs(relPath, sandboxRequire = {}) {
 }
 
 const uri = loadTs('src/core/androidUri.ts')
-const bridgeMod = loadTs('src/core/bridgeCore.ts', { './androidUri': uri })
+const base64Mod = loadTs('src/core/base64.ts')
+const bridgeMod = loadTs('src/core/bridgeCore.ts', { './androidUri': uri, './base64': base64Mod })
 
 const BASE = 'content://test.authority/tree/primary%3ABooks'
 const plain = (v) => JSON.parse(JSON.stringify(v))
@@ -49,10 +50,10 @@ function encodeRel(rel) {
 }
 
 function makeFakeSaf(seed = {}) {
-  // path -> { isDir, content }
+  // path -> { isDir, content: 文本, bytes: 二进制 }
   const fs = new Map([[BASE, { isDir: true, content: '' }]])
   for (const [rel, val] of Object.entries(seed)) {
-    fs.set(`${BASE}/${rel}`, { isDir: !!val.isDir, content: val.content ?? '' })
+    fs.set(`${BASE}/${rel}`, { isDir: !!val.isDir, content: val.content ?? '', bytes: val.bytes })
   }
   const calls = []
 
@@ -109,7 +110,24 @@ function makeFakeSaf(seed = {}) {
         const v = p ? fs.get(p) : undefined
         if (!v || v.isDir) throw new Error(`写入目标不存在: ${p}`)
         v.content = payload.content
+        v.bytes = undefined
         return {}
+      }
+      case 'readBytes': {
+        const p = pathOfUri(payload.uri)
+        const v = p ? fs.get(p) : undefined
+        if (!v || v.isDir) throw new Error(`不能读目录/不存在: ${p}`)
+        const bytes = v.bytes ?? Buffer.from(v.content, 'utf8')
+        return { base64: Buffer.from(bytes).toString('base64'), size: bytes.length }
+      }
+      case 'writeBytes': {
+        const p = pathOfUri(payload.uri)
+        if (p && !p.startsWith(BASE) && !fs.has(p)) fs.set(p, { isDir: false, content: '' })
+        const v = p ? fs.get(p) : undefined
+        if (!v || v.isDir) throw new Error(`写入目标不存在: ${p}`)
+        v.bytes = new Uint8Array(Buffer.from(String(payload.base64 ?? ''), 'base64'))
+        v.content = ''
+        return { size: v.bytes.length }
       }
       case 'mkdir': {
         const parent = pathOfUri(payload.parentUri)
@@ -327,7 +345,7 @@ test('bridge: 同目录 rename 只发一次 rename', async () => {
 test('bridge: 跨目录 rename 退回「读→写→删」', async () => {
   const { bridge, fs } = setup({ sub: { isDir: true }, 'a.md': { content: 'body' } })
   await bridge.rename(`${BASE}/a.md`, `${BASE}/sub/a.md`)
-  assert.equal(fs.get(`${BASE}/sub/a.md`).content, 'body')
+  assert.equal(new TextDecoder().decode(fs.get(`${BASE}/sub/a.md`).bytes), 'body')
   assert.ok(!fs.has(`${BASE}/a.md`))
 })
 
@@ -361,8 +379,70 @@ test('bridge: 非法路径段（穿越）被拒绝', async () => {
   await assert.rejects(() => bridge.remove(`${BASE}/a/../../evil.md`), /非法|找不到/)
 })
 
-test('bridge: copyFile 在 SAF 内按文本复制', async () => {
+test('bridge: copyFile 在 SAF 内按字节复制（文本同样保真）', async () => {
   const { bridge, fs } = setup({ 'a.md': { content: 'copy-me' } })
   await bridge.copyFile(`${BASE}/a.md`, `${BASE}/b.md`)
-  assert.equal(fs.get(`${BASE}/b.md`).content, 'copy-me')
+  const copied = new TextDecoder().decode(fs.get(`${BASE}/b.md`).bytes)
+  assert.equal(copied, 'copy-me')
+});
+
+// ============ 二进制通道（图片/PDF 不能走文本） ============
+
+test('base64: 编码/解码往返（含 0x00 / 0xFF / 非 3 倍数长度）', () => {
+  const { encodeBase64, decodeBase64 } = base64Mod
+  const cases = [
+    new Uint8Array([]),
+    new Uint8Array([0]),
+    new Uint8Array([0, 255]),
+    new Uint8Array([0, 255, 128]),
+    new Uint8Array([1, 2, 3, 4]),
+    Uint8Array.from({ length: 257 }, (_, i) => i & 0xff),
+  ]
+  for (const bytes of cases) {
+    const round = decodeBase64(encodeBase64(bytes))
+    assert.deepEqual([...round], [...bytes], `往返失败，长度 ${bytes.length}`)
+  }
+  // 已知向量：'Man' -> TWFu，'Ma' -> TWE=，'M' -> TQ==
+  assert.equal(encodeBase64(new TextEncoder().encode('Man')), 'TWFu')
+  assert.equal(encodeBase64(new TextEncoder().encode('Ma')), 'TWE=')
+  assert.equal(encodeBase64(new TextEncoder().encode('M')), 'TQ==')
+  assert.equal(new TextDecoder().decode(decodeBase64('TWFu')), 'Man')
+  // 空白与非法输入
+  assert.equal(new TextDecoder().decode(decodeBase64('TW\nFu')), 'Man')
+  assert.throws(() => decodeBase64('TWF'), /长度/)
+  assert.throws(() => decodeBase64('TW*u'), /非法/)
 })
+
+test('bridge: readFile 对 SAF 走 readBytes，二进制逐字节保真', async () => {
+  const raw = Uint8Array.from([0x89, 0x50, 0x4e, 0x47, 0x00, 0xff, 0x7f, 0x80, 0x0a])
+  const { bridge, saf } = setup({ 'logo.png': { bytes: raw } })
+  const got = await bridge.readFile(`${BASE}/logo.png`)
+  assert.deepEqual([...got], [...raw], 'PNG 字节必须原样返回')
+  const methods = saf.calls.map((c) => c.method)
+  assert.ok(methods.includes('readBytes'))
+  assert.ok(!methods.includes('readText'), '二进制绝不能走文本通道')
+})
+
+test('bridge: writeFile 新文件自动建父目录，且字节经 base64 无损落盘', async () => {
+  const raw = Uint8Array.from([0x00, 0x01, 0xfe, 0xff])
+  const { bridge, saf, fs } = setup({})
+  await bridge.writeFile(`${BASE}/assets/img/a.png`, raw)
+  const write = saf.calls.find((c) => c.method === 'writeBytes')
+  assert.ok(write, '必须走 writeBytes')
+  assert.equal(typeof write.payload.base64, 'string')
+  assert.deepEqual([...fs.get(`${BASE}/assets/img/a.png`).bytes], [...raw])
+  assert.deepEqual(
+    saf.calls.filter((c) => c.method === 'mkdir').map((c) => c.payload.name),
+    ['assets', 'img']
+  )
+})
+
+test('bridge: 跨目录 rename 按字节搬运，图片不变形', async () => {
+  const raw = Uint8Array.from([0xff, 0xd8, 0xff, 0x00, 0xe0])
+  const { bridge, saf, fs } = setup({ sub: { isDir: true }, 'photo.jpg': { bytes: raw } })
+  await bridge.rename(`${BASE}/photo.jpg`, `${BASE}/sub/photo.jpg`)
+  assert.deepEqual([...fs.get(`${BASE}/sub/photo.jpg`).bytes], [...raw])
+  assert.ok(!fs.has(`${BASE}/photo.jpg`))
+  assert.ok(!saf.calls.some((c) => c.method === 'readText'), '跨目录搬运不能经过文本')
+})
+

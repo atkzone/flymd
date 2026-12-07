@@ -48,7 +48,10 @@ declare -A BUDGET=(
   # platform.ts：上游这份文件本身就是「Android 走 SAF」的空壳（android_* invoke 桩），
   # 我们的改动就是把它填实：选择器/读写/持久化授权全部改成真实 SAF 调用。
   ["src/platform.ts"]=70
-  ["src-tauri/tauri.conf.json"]=0
+  # tauri.conf.json：原本 0（不含任何 fork 逻辑）。1.4.6 起给成 4 是因为**发版必改版本号**，
+  # 每次发布就是 2 行（version 字段）。除此之外不许再往里加 fork 配置 —— 有配置需求请走
+  # scripts/ 里的构建期注入或 fork 自有文件。
+  ["src-tauri/tauri.conf.json"]=4
 )
 # 未列出的上游文件默认预算
 DEFAULT_BUDGET=8

@@ -63,10 +63,11 @@ src-tauri/src/fork/api.rs        # 单入口命令 fork_api(method, payload)
 src-tauri/src/fork/mobile.rs     # 单入口命令 android_fs(method, payload) + Kotlin 插件注册
 src-tauri/mobile/android/…       #   SafPlugin.kt 真源码（gen/ 被 gitignore，构建前同步）
 src/fork/{searchRank,forkApi,indexedSearch,androidLibrary}.ts
-src/core/{androidUri,bridgeCore,fsBridge}.ts   # content:// 透明桥
-tests/android-saf.test.mjs       #   18 条前端断言（虚拟路径 + 桥行为）
+src/core/{androidUri,bridgeCore,fsBridge,base64}.ts   # content:// 透明桥 + 二进制 base64 通道
+tests/android-saf.test.mjs       #   22 条前端断言（虚拟路径 + 桥行为 + 二进制保真）
 scripts/android-build.sh          # Android 一键构建
 scripts/android/install-saf-plugin.sh          # Kotlin 源码同步进 gen/
+scripts/android/sign-apk.sh                    # 未签名 APK → debug 签名（装机自测）
 scripts/android/vendor-gradle-modules.sh       # Gradle 模块去跨盘
 scripts/check-conflict-budget.sh  # 冲突预算门禁
 ```
@@ -82,6 +83,7 @@ scripts/check-conflict-budget.sh  # 冲突预算门禁
 | `stat` | `{uri}` | `{exists, isDir, name, size, mtimeMs}` |
 | `exists` | `{uri}` | `{exists}` |
 | `readText` / `writeText` | `{uri}` / `{uri, content}` | `{content}` / `{}` |
+| `readBytes` / `writeBytes` | `{uri}` / `{uri, base64}` | `{base64, size}` / `{size}` |
 | `createFile` / `mkdir` | `{parentUri, name, mime?}` | `{uri, name}` |
 | `rename` / `remove` | `{uri, newName}` / `{uri}` | `{uri, name}` / `{}` |
 | `persistPermission` | `{uri}` | `{}` |
@@ -121,12 +123,11 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 
 1. **首次建索引**：4000 文件约 1.8s（release）。启动时会预热，首次打开面板可能仍是原路径。
 2. **PDF** 只索引文件名，不抽正文。
-3. **Android**：APK 已能出（arm64），SAF 已真实实现（目录选择 / 列目录 / 读写 / 建删改名 / 持久化授权）。
+3. **Android**：APK 已能出（arm64），SAF 已真实实现（目录选择 / 列目录 / 文本+二进制读写 / 建删改名 / 持久化授权）。
    仍未做：
    - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；
-   - 未签名（release-unsigned，装前需 `apksigner` 或用 debug 签名）；
+   - 签名走 `scripts/android/sign-apk.sh`（本机 debug keystore），正式发布需换自己的 release keystore；
    - 桌面端专有能力在 Android 上仍是空操作：索引预热（`fork_api` 只吃本地路径）、WebDAV 同步、文件监听；
-   - 二进制文件（图片粘贴/导出 PDF）在 SAF 上走的是文本通道，会失真。
 4. **索引清理**：换库目录会各留一份 db，暂无过期清理。
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
 6. **构建时间代价**：加了 `[lib]` 后 `flymd` crate 会编两遍（lib + bin），release+LTO 从 ~4.5min 涨到 ~15min。

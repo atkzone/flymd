@@ -14,6 +14,7 @@ import android.content.Intent
 import android.net.Uri
 import android.provider.DocumentsContract
 import android.provider.DocumentsContract.Document
+import android.util.Base64
 import androidx.activity.result.ActivityResult
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -217,6 +218,46 @@ class SafPlugin(private val activity: Activity) : Plugin(activity) {
       invoke.resolve(JSObject())
     } catch (e: Exception) {
       invoke.reject(e.message ?: "writeText 失败", e)
+    }
+  }
+
+  /**
+   * 二进制读：图片/PDF/附件不能走 readText —— UTF-8 解码会把非法字节烧成 U+FFFD，
+   * 再写回去文件就废了。Tauri 的 JSON 通道又传不了 ByteArray，所以用 base64 单串。
+   */
+  @Command
+  fun readBytes(invoke: Invoke) {
+    val uri = requireUri(invoke)
+    try {
+      val stream = resolver.openInputStream(uri)
+        ?: throw IllegalStateException("无法打开输入流：$uri")
+      val bytes = stream.use { it.readBytes() }
+      invoke.resolve(
+        JSObject()
+          .put("base64", Base64.encodeToString(bytes, Base64.NO_WRAP))
+          .put("size", bytes.size)
+      )
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "readBytes 失败", e)
+    }
+  }
+
+  @Command
+  fun writeBytes(invoke: Invoke) {
+    val args = invoke.getArgs()
+    val uri = requireUri(invoke)
+    val b64 = safeString(args, "base64") ?: ""
+    try {
+      val bytes = Base64.decode(b64, Base64.DEFAULT)
+      val stream = resolver.openOutputStream(uri, "wt")
+        ?: throw IllegalStateException("无法打开输出流：$uri")
+      stream.use {
+        it.write(bytes)
+        it.flush()
+      }
+      invoke.resolve(JSObject().put("size", bytes.size))
+    } catch (e: Exception) {
+      invoke.reject(e.message ?: "writeBytes 失败", e)
     }
   }
 

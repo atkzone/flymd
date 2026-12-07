@@ -17,6 +17,7 @@ import {
   relSegments,
   treeBaseOf,
 } from './androidUri'
+import { decodeBase64, encodeBase64 } from './base64'
 
 export type SafEntry = {
   name: string
@@ -62,8 +63,8 @@ export type DesktopFs = {
   copyFile: (src: string, dst: string, opts?: unknown) => Promise<void>
 }
 
-const encoder = new TextEncoder()
-const decoder = new TextDecoder()
+// 文本编解码交给 TextEncoder/TextDecoder 是桥外的事：这里只按 SAF 方法名分流，
+// 二进制走 base64（见 ./base64.ts），不做「字节 → 文本」的失真转换。
 
 export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
   /** 虚拟目录 → 子项（含真实 URI）。SAF 的 document id 不可推导，只能缓存走查结果。 */
@@ -218,30 +219,54 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
     return String(res?.content ?? '')
   }
 
-  async function writeTextFileSaf(p: unknown, content: string): Promise<void> {
-    // 树外单文件（系统选择器给的可写文档）直接写，没有可建的父目录
-    if (isOpaqueUri(p)) {
-      await deps.saf('writeText', { uri: String(p), content })
-      return
-    }
+  /**
+   * 写文件前置：把目标解析成「可直接写的真实 URI」。
+   *
+   * - 树外单文件（系统选择器给的可写文档）：没有可建的父目录，原样返回；
+   * - 树内已有文件：直接返回；
+   * - 树内新文件：逐段建父目录 + createFile（SAF 不允许往树根直接塞文件）。
+   *
+   * 文本/二进制共用这一份：两条写入路径必须对「要不要建父目录」给出同一判断，
+   * 否则写图片会莫名丢到根上或者直接失败。
+   */
+  async function ensureWritableUri(p: unknown): Promise<string> {
+    if (isOpaqueUri(p)) return String(p)
     const name = baseNameOf(p)
     if (!isSafeSegment(name)) throw new Error(`非法文件名: ${name}`)
-    let uri = await resolveUriOrNull(p)
-    if (!uri || !(await existsSaf(p))) {
-      const parent = parentPath(p)
-      if (!parent) throw new Error('不能往 SAF 树根直接写文件')
-      await mkdirSaf(parent)
-      const parentUri = await resolveUri(parent)
-      const created = await deps.saf('createFile', {
-        parentUri,
-        name,
-        mime: mimeForName(name),
-      })
-      uri = String(created?.uri || '')
-      if (!uri) throw new Error(`创建文件失败: ${name}`)
-      invalidate(parent)
-    }
+    const existing = await resolveUriOrNull(p)
+    if (existing && (await existsSaf(p))) return existing
+    const parent = parentPath(p)
+    if (!parent) throw new Error('不能往 SAF 树根直接写文件')
+    await mkdirSaf(parent)
+    const parentUri = await resolveUri(parent)
+    const created = await deps.saf('createFile', {
+      parentUri,
+      name,
+      mime: mimeForName(name),
+    })
+    const uri = String(created?.uri || '')
+    if (!uri) throw new Error(`创建文件失败: ${name}`)
+    invalidate(parent)
+    return uri
+  }
+
+  async function writeTextFileSaf(p: unknown, content: string): Promise<void> {
+    const uri = await ensureWritableUri(p)
     await deps.saf('writeText', { uri, content })
+  }
+
+  /** 二进制读：Kotlin 侧返回 base64（JSON 通道传不了 Uint8Array） */
+  async function readFileSaf(p: unknown): Promise<Uint8Array> {
+    const uri = await uriFor(p)
+    const res = await deps.saf('readBytes', { uri })
+    const b64 = String(res?.base64 ?? '')
+    return decodeBase64(b64)
+  }
+
+  /** 二进制写：与文本共用 ensureWritableUri，字节原样过 base64，不经 UTF-8 中转 */
+  async function writeFileSaf(p: unknown, data: Uint8Array): Promise<void> {
+    const uri = await ensureWritableUri(p)
+    await deps.saf('writeBytes', { uri, base64: encodeBase64(data) })
   }
 
   async function removeSaf(p: unknown): Promise<void> {
@@ -261,9 +286,10 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
       invalidate(srcParent)
       return
     }
-    // SAF 的 rename 不能跨目录移动：退回「读 → 写新 → 删旧」（文本文件等价）
-    const content = await readTextFileSaf(src)
-    await writeTextFileSaf(dst, content)
+    // SAF 的 rename 不能跨目录移动：退回「读 → 写新 → 删旧」
+    // 必须按字节搬运（图片/PDF 走文本会把字节烧掉），所以不再复用 readTextFile
+    const data = await readFileSaf(src)
+    await writeFileSaf(dst, data)
     await removeSaf(src)
   }
 
@@ -313,18 +339,17 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
     },
 
     async readFile(path: string): Promise<Uint8Array> {
-      if (safPath(path)) return encoder.encode(await readTextFileSaf(path))
-      return deps.desktop.readFile(path)
+      return safPath(path) ? readFileSaf(path) : deps.desktop.readFile(path)
     },
 
     async writeFile(path: string, data: Uint8Array, opts?: unknown): Promise<void> {
-      if (safPath(path)) return writeTextFileSaf(path, decoder.decode(data))
+      if (safPath(path)) return writeFileSaf(path, data)
       return deps.desktop.writeFile(path, data, opts)
     },
 
     async copyFile(src: string, dst: string, opts?: unknown): Promise<void> {
       if (safPath(src) || safPath(dst)) {
-        await writeTextFileSaf(dst, await readTextFileSaf(src))
+        await writeFileSaf(dst, await readFileSaf(src))
         return
       }
       return deps.desktop.copyFile(src, dst, opts)
