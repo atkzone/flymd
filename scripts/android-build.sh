@@ -98,6 +98,11 @@ purge_stale_cmake armv7-linux-androideabi
 # SAF 插件源码（gen/ 被 gitignore，真源码在 src-tauri/mobile/android/）
 bash "$REPO_ROOT/scripts/android/install-saf-plugin.sh"
 
+# fork 版本号：三处清单必须是 semver 基线（1.4.5），完整版号（1.4.5.Modify26120702）
+# 只在 VERSION 文件里 —— 出包前同步一次，免得手工改漏导致版本与产物名对不上。
+bash "$REPO_ROOT/scripts/version.sh" sync >/dev/null
+echo "[android-build] version=$(bash "$REPO_ROOT/scripts/version.sh" get) (baseline $(bash "$REPO_ROOT/scripts/version.sh" base))"
+
 # AGP 默认拒绝「工程路径含非 ASCII 字符」（`Your project path contains non-ASCII characters`），
 # 本机工作空间目录名带中文 ⇒ 直接把这条检查关掉。gen/android 被 gitignore，所以要在这里补。
 GRADLE_PROPS="$REPO_ROOT/src-tauri/gen/android/gradle.properties"

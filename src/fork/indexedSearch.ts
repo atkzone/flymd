@@ -13,6 +13,8 @@ import {
   forkIndexStatus,
   forkIndexSync,
 } from './forkApi'
+import { warmPushedIndex } from './pushedIndex'
+import { isContentUri } from '../core/androidUri'
 import { hitToEntry, type ForkHit, type SearchMode } from './searchRank'
 
 export type LibEntryLite = { name: string; path: string; isDir: boolean }
@@ -36,6 +38,11 @@ export async function loadLibraryFiles(root: string): Promise<LibEntryLite[] | n
 export async function warmIndex(root: string): Promise<void> {
   if (!root) return
   try {
+    // SAF 树（content://）：Rust 读不到，必须由前端遍历 + 读正文后推送建索引
+    if (isContentUri(root)) {
+      await warmPushedIndex(root)
+      return
+    }
     const st = await forkIndexSync(root)
     if (st) {
       try {

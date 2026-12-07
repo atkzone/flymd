@@ -1,4 +1,16 @@
 import { defineConfig } from 'vite'
+import { readFileSync } from 'node:fs'
+
+// fork：完整版号（`1.4.5.Modify26120702`）只存在仓库根 VERSION，构建期注入成常量，
+// 供 appInfo 的版本展示用；package.json / Cargo.toml / tauri.conf.json 只能放 semver 基线。
+function forkFullVersion(): string {
+  try {
+    const v = readFileSync(new URL('./VERSION', import.meta.url), 'utf8').split(/\r?\n/)[0].trim()
+    return v || ''
+  } catch {
+    return ''
+  }
+}
 
 const DEV_CSP = [
   "default-src 'self'",
@@ -15,6 +27,10 @@ const DEV_CSP = [
 
 export default defineConfig(({ mode }) => ({
   base: './',
+  define: {
+    // fork 完整版号；无 VERSION 文件时为空串，由 appInfo 回退到 package.json 的 semver
+    __FLYMD_FULL_VERSION__: JSON.stringify(forkFullVersion()),
+  },
   resolve: {
     alias: {},
     dedupe: ['katex', '@milkdown/prose'] // 去重，避免多个版本

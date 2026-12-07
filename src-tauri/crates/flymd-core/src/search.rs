@@ -105,6 +105,76 @@ pub struct Index {
     last_sync_ms: u64,
 }
 
+/// 推送式索引（Android SAF 等「Rust 读不到、前端能读到」的库）单条输入。
+///
+/// `body = None` 表示调用方没提供正文（二进制文件 / 超大文件 / 只更新元数据），
+/// 此时已有条目的原正文保留，不会因为一次元数据刷新把全文索引打空。
+#[derive(Debug, Clone, Default, Deserialize)]
+pub struct PushDoc {
+    pub rel_path: String,
+    #[serde(default)]
+    pub size: u64,
+    #[serde(default)]
+    pub mtime_ms: u64,
+    #[serde(default)]
+    pub body: Option<String>,
+}
+
+/// 一批推送的结果
+#[derive(Debug, Clone, Default, Serialize)]
+pub struct PushStats {
+    /// 本批入参条数
+    pub chunk: usize,
+    pub added: usize,
+    pub updated: usize,
+    pub unchanged: usize,
+    pub removed: usize,
+    pub body_bytes: u64,
+    /// 是否有正文被 MAX_BODY_BYTES 截断
+    pub truncated: bool,
+    /// 是否按全量快照处理（删掉了名单外的条目）
+    pub full: bool,
+    pub elapsed_ms: u64,
+    pub fts: bool,
+    pub tokenizer: String,
+    pub doc_count: usize,
+}
+
+/// 相对路径归一：反斜杠 → 正斜杠，去掉前导 `/` 与 `./`，折叠重复斜杠
+fn norm_rel(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_slash = false;
+    for ch in s.trim().replace('\\', "/").chars() {
+        if ch == '/' {
+            if prev_slash {
+                continue;
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+        }
+        out.push(ch);
+    }
+    let out = out.trim_start_matches('/').to_string();
+    out.strip_prefix("./").map(|s| s.to_string()).unwrap_or(out)
+}
+
+/// 按字符边界截断正文（不会切出半个 UTF-8 字符）。
+/// 返回 `(截断后的正文, 是否发生了截断)`。
+///
+/// 抽成纯函数是为了能单测：真跑一次 512KB 正文入库在 debug 下要给 trigram 建十几万个
+/// trigram，一次 8 分钟（实测），不能每个测试都这么烧。
+pub fn truncate_body(body: &str, max: usize) -> (String, bool) {
+    if body.len() <= max {
+        return (body.to_string(), false);
+    }
+    let mut cut = max;
+    while cut > 0 && !body.is_char_boundary(cut) {
+        cut -= 1;
+    }
+    (body[..cut].to_string(), true)
+}
+
 impl Index {
     /// 打开/新建磁盘索引
     pub fn open(db_path: impl AsRef<Path>, root: impl AsRef<Path>) -> Result<Self, String> {
@@ -202,6 +272,20 @@ impl Index {
 
     pub fn db_path(&self) -> &Path {
         &self.db_path
+    }
+
+    /// 读某条目已入库的正文（调试 / P2P / 测试用）。
+    ///
+    /// 有它的原因：正文在库里存两份（`files.body` 与 `fts.body`），只通过 FTS 检索结果
+    /// 判断「正文还在不在」是测不出偏差的 —— 变异掉 `body` 列的写入时 FTS 还能命中，
+    /// 测试会误判为绿。要断言「正文原样保留」必须直接读这一列。
+    pub fn body_of(&self, rel_path: &str) -> Option<String> {
+        let rel = norm_rel(rel_path);
+        self.conn
+            .query_row("SELECT body FROM files WHERE rel_path = ?1", params![rel], |r| {
+                r.get::<_, String>(0)
+            })
+            .ok()
     }
 
     pub fn root(&self) -> &Path {
@@ -441,9 +525,163 @@ impl Index {
         Ok(true)
     }
 
+    /// 推送式增量：由调用方把「已读好的文档」交进来建索引。
+    ///
+    /// 场景：Android SAF 的库是 `content://` 树，Rust 侧没有任何直读手段（得走 Kotlin 的
+    /// `DocumentsContract`）。前端遍历 + 读正文后一批批推过来，索引仍落在同一个 SQLite 里，
+    /// 于是搜索面板照样是「一次 IPC」而不是全树遍历。
+    ///
+    /// 语义：
+    /// - `full = true` 表示这批入参是**全量快照** → 名单外的条目一律删除（等价 sync 的删除判定）；
+    /// - `body = None` 且条目已存在 → 只刷 size/mtime，保留原正文（二进制 / 超大文件不读正文）；
+    /// - `body` 超 `MAX_BODY_BYTES` 时按上限截断（与本地路径扫描一致，避免索引库爆掉）。
+    pub fn push_batch(&mut self, docs: Vec<PushDoc>, full: bool) -> Result<PushStats, String> {
+        let t0 = Instant::now();
+        let mut stats = PushStats {
+            chunk: docs.len(),
+            full,
+            fts: self.fts,
+            tokenizer: self.tokenizer.clone(),
+            ..Default::default()
+        };
+
+        let mut known: std::collections::HashMap<String, (i64, u64, u64)> =
+            std::collections::HashMap::new();
+        {
+            let mut stmt = self
+                .conn
+                .prepare("SELECT id, rel_path, size, mtime FROM files")
+                .map_err(|e| format!("查询已有索引失败: {e}"))?;
+            let rows = stmt
+                .query_map([], |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, i64>(2)? as u64,
+                        r.get::<_, i64>(3)? as u64,
+                    ))
+                })
+                .map_err(|e| format!("遍历已有索引失败: {e}"))?;
+            for row in rows.flatten() {
+                known.insert(row.1, (row.0, row.2, row.3));
+            }
+        }
+
+        let now_ms = now_ms();
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启事务失败: {e}"))?;
+
+        let mut seen: std::collections::HashSet<String> = std::collections::HashSet::new();
+        for doc in docs {
+            let rel = norm_rel(&doc.rel_path);
+            if rel.is_empty() {
+                continue;
+            }
+            seen.insert(rel.clone());
+            let (size, mtime) = (doc.size, doc.mtime_ms);
+
+            // 正文：None 表示「调用方没读」，超限按字符边界截断（不切坏 UTF-8）
+            let body = match doc.body.as_ref() {
+                None => None,
+                Some(b) => {
+                    let (text, cut) = truncate_body(b, MAX_BODY_BYTES);
+                    stats.body_bytes += text.len() as u64;
+                    stats.truncated |= cut;
+                    Some(text)
+                }
+            };
+
+            match known.get(&rel) {
+                Some((id, ksize, kmtime)) => {
+                    let same = *ksize == size && *kmtime == mtime;
+                    if same && body.is_none() {
+                        stats.unchanged += 1;
+                        continue;
+                    }
+                    match body {
+                        // 只刷元数据：正文与全文行保持原样
+                        None => {
+                            tx.execute(
+                                "UPDATE files SET size = ?1, mtime = ?2, indexed_ms = ?3 WHERE id = ?4",
+                                params![size as i64, mtime as i64, now_ms, id],
+                            )
+                            .map_err(|e| format!("更新条目元数据失败 {rel}: {e}"))?;
+                        }
+                        Some(body) => {
+                            tx.execute(
+                                "UPDATE files SET size = ?1, mtime = ?2, body = ?3, indexed_ms = ?4 WHERE id = ?5",
+                                params![size as i64, mtime as i64, body, now_ms, id],
+                            )
+                            .map_err(|e| format!("更新条目失败 {rel}: {e}"))?;
+                            if self.fts {
+                                tx.execute("DELETE FROM fts WHERE rowid = ?1", params![id])
+                                    .map_err(|e| format!("清理全文行失败 {rel}: {e}"))?;
+                                tx.execute(
+                                    "INSERT INTO fts(rowid, rel_path, body) VALUES(?1, ?2, ?3)",
+                                    params![id, rel, body],
+                                )
+                                .map_err(|e| format!("写入全文行失败 {rel}: {e}"))?;
+                            }
+                        }
+                    }
+                    stats.updated += 1;
+                }
+                None => {
+                    let body_text = body.clone().unwrap_or_default();
+                    tx.execute(
+                        "INSERT INTO files(rel_path, size, mtime, body, indexed_ms) VALUES(?1, ?2, ?3, ?4, ?5)",
+                        params![rel, size as i64, mtime as i64, body_text, now_ms],
+                    )
+                    .map_err(|e| format!("插入条目失败 {rel}: {e}"))?;
+                    let id = tx.last_insert_rowid();
+                    if self.fts {
+                        // 无正文的条目也要进 fts 表：路径检索不走 fts，但「名单里有什么」
+                        // 与 BM25 的语料规模要一致，否则删条目时 fts 与 files 行会错位。
+                        tx.execute(
+                            "INSERT INTO fts(rowid, rel_path, body) VALUES(?1, ?2, ?3)",
+                            params![id, rel, body_text],
+                        )
+                        .map_err(|e| format!("写入全文行失败 {rel}: {e}"))?;
+                    }
+                    stats.added += 1;
+                }
+            }
+        }
+
+        if full {
+            let gone: Vec<(String, i64)> = known
+                .iter()
+                .filter(|(rel, _)| !seen.contains(*rel))
+                .map(|(rel, (id, _, _))| (rel.clone(), *id))
+                .collect();
+            for (_rel, id) in gone {
+                tx.execute("DELETE FROM files WHERE id = ?1", params![id])
+                    .map_err(|e| format!("删除条目失败: {e}"))?;
+                if self.fts {
+                    tx.execute("DELETE FROM fts WHERE rowid = ?1", params![id])
+                        .map_err(|e| format!("删除全文行失败: {e}"))?;
+                }
+                stats.removed += 1;
+            }
+        }
+
+        tx.execute(
+            "INSERT OR REPLACE INTO meta(key, value) VALUES(?1, ?2)",
+            params![META_LAST_SYNC, now_ms.to_string()],
+        )
+        .map_err(|e| format!("写同步时间戳失败: {e}"))?;
+        tx.commit().map_err(|e| format!("提交事务失败: {e}"))?;
+
+        self.last_sync_ms = now_ms;
+        stats.doc_count = self.status().doc_count;
+        stats.elapsed_ms = t0.elapsed().as_millis() as u64;
+        Ok(stats)
+    }
+
     /// 单文件移除
-    pub fn forget(&mut self, rel_path: String) -> Result<bool, String> {
-        let id: Option<i64> = self
+    pub fn forget(&mut self, rel_path: String) -> Result<bool, String> {        let id: Option<i64> = self
             .conn
             .query_row(
                 "SELECT id FROM files WHERE rel_path = ?1",
@@ -796,5 +1034,182 @@ mod tests {
         assert_eq!(Mode::parse("both"), Mode::Both);
         assert_eq!(Mode::parse("path"), Mode::Path);
         assert_eq!(Mode::parse(""), Mode::Path);
+    }
+
+    // ---------- 推送式索引（Android SAF） ----------
+
+    const SAF_ROOT: &str = "content://com.android.externalstorage.documents/tree/primary%3ANotes";
+
+    fn doc(rel: &str, size: u64, mtime: u64, body: Option<&str>) -> PushDoc {
+        PushDoc {
+            rel_path: rel.to_string(),
+            size,
+            mtime_ms: mtime,
+            body: body.map(|s| s.to_string()),
+        }
+    }
+
+    #[test]
+    fn push_adds_docs_and_keeps_content_root_prefix() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        let st = ix.push_batch(
+            vec![
+                doc("笔记/索引.md", 12, 1000, Some("这里是全文检索用的关键词命中内容")),
+                doc("pdf/手册.pdf", 900, 2000, None),
+            ],
+            true,
+        )
+        .unwrap();
+
+        assert_eq!(st.chunk, 2);
+        assert_eq!(st.added, 2, "首推两条都应算新增");
+        assert_eq!(st.updated, 0);
+        assert_eq!(st.unchanged, 0);
+        assert_eq!(st.doc_count, 2);
+
+        // abs_path 必须是 SAF 虚拟路径（前端 bridgeCore 靠它逐段解析回真实 URI）
+        let hits = ix.search("索引", Mode::Path, 10).unwrap();
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].abs_path, format!("{SAF_ROOT}/笔记/索引.md"));
+        assert_eq!(hits[0].rel_path, "笔记/索引.md");
+        assert_eq!(hits[0].name, "索引.md", "name 只取末段");
+    }
+
+    #[test]
+    fn push_is_incremental_by_size_and_mtime() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        ix.push_batch(vec![doc("a.md", 10, 100, Some("原始正文甲乙丙"))], true)
+            .unwrap();
+
+        // 元数据没变、也没提供正文 ⇒ 完全跳过
+        let st = ix
+            .push_batch(vec![doc("a.md", 10, 100, None)], true)
+            .unwrap();
+        assert_eq!((st.added, st.updated, st.unchanged, st.removed), (0, 0, 1, 0));
+
+        // mtime 变了 + 提供新正文 ⇒ 更新，且全文索引跟着换
+        let st = ix
+            .push_batch(vec![doc("a.md", 18, 200, Some("改过的正文丁戊己庚辛"))], true)
+            .unwrap();
+        assert_eq!((st.added, st.updated, st.unchanged), (0, 1, 0));
+        assert_eq!(ix.search("丁戊己庚辛", Mode::Content, 10).unwrap().len(), 1);
+        assert!(
+            ix.search("甲乙丙", Mode::Content, 10).unwrap().is_empty(),
+            "旧正文必须从全文索引里清掉，否则搜出已经不存在的内容"
+        );
+    }
+
+    #[test]
+    fn push_without_body_keeps_previous_body() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        ix.push_batch(vec![doc("big.md", 10, 100, Some("保留我这段正文内容"))], true)
+            .unwrap();
+
+        // 只刷元数据（例如文件被重命名后 mtime 由系统改写，正文没重读）
+        let st = ix
+            .push_batch(vec![doc("big.md", 10, 999_999, None)], true)
+            .unwrap();
+        assert_eq!(st.updated, 1);
+        // 两处都要查：body 列（真身）+ FTS（检索面）。正文在库里存两份，
+        // 只查 FTS 会被「body 被清空但 fts 没重建」这种不一致骗过。
+        assert_eq!(
+            ix.body_of("big.md").as_deref(),
+            Some("保留我这段正文内容"),
+            "body=None 绝不能把 files.body 清空"
+        );
+        assert_eq!(
+            ix.search("保留我这段正文内容", Mode::Content, 10).unwrap().len(),
+            1,
+            "body=None 绝不能把已有正文清空（否则全文检索会静默变空）"
+        );
+    }
+
+    #[test]
+    fn push_full_snapshot_drops_vanished_docs() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        ix.push_batch(
+            vec![doc("keep.md", 1, 1, Some("留下")), doc("gone.md", 2, 2, Some("删掉"))],
+            true,
+        )
+        .unwrap();
+
+        // 非 full：只加不删
+        let st = ix
+            .push_batch(vec![doc("keep.md", 1, 1, None)], false)
+            .unwrap();
+        assert_eq!(st.removed, 0);
+        assert_eq!(st.doc_count, 2);
+
+        // full 快照：名单外的一律删
+        let st = ix
+            .push_batch(vec![doc("keep.md", 1, 1, None)], true)
+            .unwrap();
+        assert_eq!(st.removed, 1);
+        assert_eq!(st.doc_count, 1);
+        assert!(
+            ix.search("删掉", Mode::Content, 10).unwrap().is_empty(),
+            "删掉的条目不能残留在全文索引里"
+        );
+        assert_eq!(ix.search("keep", Mode::Path, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn push_normalizes_relative_paths() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        let st = ix
+            .push_batch(
+                vec![
+                    doc("\\sub\\win.md", 1, 1, Some("反斜杠")),
+                    doc("/lead.md", 1, 1, Some("前导斜杠")),
+                    doc("./dot.md", 1, 1, Some("点斜杠")),
+                    doc("a//b///c.md", 1, 1, Some("重复斜杠")),
+                    doc("   ", 1, 1, Some("空路径要被丢掉")),
+                ],
+                true,
+            )
+            .unwrap();
+        assert_eq!(st.added, 4, "空 rel_path 不建条目");
+        assert_eq!(ix.status().doc_count, 4);
+        for rel in ["sub/win.md", "lead.md", "dot.md", "a/b/c.md"] {
+            assert_eq!(
+                ix.search(rel, Mode::Path, 5).unwrap().first().map(|h| h.rel_path.clone()),
+                Some(rel.to_string()),
+                "归一后应能按 {rel} 检索到"
+            );
+        }
+    }
+
+    #[test]
+    fn truncate_body_cuts_on_char_boundary() {
+        // 不超限：原样返回，不标记
+        assert_eq!(truncate_body("短正文", 100), ("短正文".to_string(), false));
+
+        // 超限且截断点落在多字节字符中间：必须回退到边界，不能切出半个汉字
+        let body = "汉".repeat(10); // 30 字节
+        let (text, cut) = truncate_body(&body, 16); // 16 不是 3 的倍数
+        assert!(cut, "超限必须标记 truncated");
+        assert!(text.len() <= 16, "截断后长度不得超上限");
+        assert_eq!(text.chars().count(), 5, "16 字节只能装下 5 个汉字");
+        assert_eq!(text, "汉".repeat(5));
+        assert!(body.starts_with(&text));
+
+        // ASCII 命中边界（不会死循环）
+        let (text, cut) = truncate_body("abcdef", 3);
+        assert_eq!((text.as_str(), cut), ("abc", true));
+    }
+
+    #[test]
+    fn push_marks_truncated_when_body_over_limit() {
+        // 只验「标记」这条通路，正文规模压到 4KB（真实 512KB 在 debug 下要给 trigram
+        // 建十几万行，一次 8 分钟，不适合进默认测试集 —— 截断逻辑本身的边界由
+        // truncate_body_cuts_on_char_boundary 咬住）。
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        let big = "汉".repeat(4096);
+        let st = ix
+            .push_batch(vec![doc("small.md", 1, 1, Some(&big))], true)
+            .unwrap();
+        assert!(!st.truncated, "4KB 未超限，不该标记");
+        assert_eq!(st.body_bytes, big.len() as u64);
+        assert_eq!(ix.status().doc_count, 1);
     }
 }

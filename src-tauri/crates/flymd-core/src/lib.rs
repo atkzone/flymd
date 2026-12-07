@@ -9,4 +9,4 @@ pub mod search;
 pub mod trash;
 
 pub use fs::{FileEntry, WalkResult};
-pub use search::{Hit, Index, Mode, Status, SyncStats};
+pub use search::{Hit, Index, Mode, PushDoc, PushStats, Status, SyncStats};

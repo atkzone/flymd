@@ -154,6 +154,72 @@ export async function forkQuery(
   return r.hits.map(toHit)
 }
 
+/** 推送式索引的单条输入（相对库根的路径 + 元数据 + 可选正文） */
+export type PushDocInput = {
+  relPath: string
+  size: number
+  mtimeMs: number
+  /** 省略 = 调用方没读正文（二进制 / 超大文件）→ 后端保留已有正文 */
+  body?: string
+}
+
+export type PushResult = {
+  added: number
+  updated: number
+  unchanged: number
+  removed: number
+  docCount: number
+  truncated: boolean
+}
+
+/**
+ * 把「前端读好的文档」推给 Rust 建索引。
+ *
+ * Android 的库是 `content://` SAF 树，Rust 侧没有直读手段（要过 Kotlin 的
+ * `DocumentsContract`），所以只能由前端遍历 + 读正文后推过去；索引仍落在同一个
+ * SQLite/FTS5 里，搜索就还是一次 IPC。
+ *
+ * `full=true` 表示这批是全量快照 → 后端删除名单外的条目。**只有遍历真的完整才能置 true**，
+ * 否则会把没遍历到的文件从索引里删掉（搜索静默丢结果）。
+ */
+export async function forkPushDocs(
+  root: string,
+  docs: PushDocInput[],
+  full = false,
+): Promise<PushResult | null> {
+  if (!root || !Array.isArray(docs) || docs.length === 0) return null
+  const r = await call<{
+    added: number
+    updated: number
+    unchanged: number
+    removed: number
+    doc_count: number
+    truncated: boolean
+  }>('search.push', {
+    root,
+    full: !!full,
+    docs: docs.map((d) => ({
+      rel_path: d.relPath,
+      size: d.size || 0,
+      mtime_ms: d.mtimeMs || 0,
+      ...(typeof d.body === 'string' ? { body: d.body } : {}),
+    })),
+  })
+  if (!r) return null
+  return {
+    added: r.added || 0,
+    updated: r.updated || 0,
+    unchanged: r.unchanged || 0,
+    removed: r.removed || 0,
+    docCount: r.doc_count || 0,
+    truncated: !!r.truncated,
+  }
+}
+
+/**
+ * 单文件增量：本地库走它（Rust 直接读盘）。
+ * SAF 库（content://）不要走这条 —— 后端会明确报错，正确做法是 `pushedIndex.pushOneDoc`。
+ */
 export async function forkReindexOne(root: string, relPath: string): Promise<boolean | null> {
   if (!root || !relPath) return null
   const r = await call<{ updated: boolean }>('search.reindex', { root, path: relPath })

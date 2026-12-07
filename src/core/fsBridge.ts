@@ -18,6 +18,7 @@ import {
   copyFile as fsCopyFile,
 } from '@tauri-apps/plugin-fs'
 import { createFsBridge } from './bridgeCore'
+import { notifyFsWritten } from './fsWriteNotify'
 
 export { isContentUri } from './androidUri'
 
@@ -55,10 +56,24 @@ export const mkdir = bridge.mkdir
 export const rename = bridge.rename
 export const remove = bridge.remove
 export const readTextFile = bridge.readTextFile
-export const writeTextFile = bridge.writeTextFile
 export const readFile = bridge.readFile
-export const writeFile = bridge.writeFile
 export const copyFile = bridge.copyFile
+
+// 写入类包一层：成功后广播，让 fork 的索引刷新跟上（Android 上 Rust 读不到 SAF，
+// 不刷新的话刚保存的笔记搜不到）。广播失败不影响写入 —— 见 fsWriteNotify。
+export const writeTextFile = async (
+  ...args: Parameters<typeof bridge.writeTextFile>
+): Promise<void> => {
+  await bridge.writeTextFile(...args)
+  notifyFsWritten(args[0])
+}
+
+export const writeFile = async (
+  ...args: Parameters<typeof bridge.writeFile>
+): Promise<void> => {
+  await bridge.writeFile(...args)
+  notifyFsWritten(args[0])
+}
 
 /** 供 SAF 相关 UI 复用 */
 export { bridge as fsBridge }

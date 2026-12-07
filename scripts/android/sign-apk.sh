@@ -53,7 +53,9 @@ if [ ! -f "$KEYSTORE" ]; then
 fi
 
 mkdir -p "$OUT_DIR"
-VERSION="$(node -p "require('$(to_win "$REPO_ROOT")/package.json').version" 2>/dev/null || echo unknown)"
+# 版本号唯一权威 = 仓库根 VERSION（`1.4.5.Modify26120702`）；三处清单里只有 semver 基线，
+# 所以这里绝不能读 package.json 的 version（那只是 `1.4.5`，会把产物名退成无后缀）。
+VERSION="$(bash "$REPO_ROOT/scripts/version.sh" get)"
 BASE="$(basename "${APK%-unsigned.apk}")"          # app-universal-release
 SHORT="$(echo "$BASE" | sed -E 's/^app-//; s/-release$//')"  # universal
 # tauri 不管 -t 传了什么都把产物叫 universal；用 ANDROID_TARGETS 把真实 ABI 标进文件名，
@@ -64,7 +66,7 @@ case "${ANDROID_TARGETS:-}" in
   x86_64) SHORT="x86_64" ;;
   i686) SHORT="x86" ;;
 esac
-OUT="$OUT_DIR/flymd-${VERSION}-fork-android-${SHORT}-release-signed.apk"
+OUT="$OUT_DIR/flymd-${VERSION}-android-${SHORT}-signed.apk"
 
 echo "[sign] in : $APK"
 echo "[sign] out: $OUT"

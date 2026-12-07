@@ -52,6 +52,15 @@ declare -A BUDGET=(
   # 每次发布就是 2 行（version 字段）。除此之外不许再往里加 fork 配置 —— 有配置需求请走
   # scripts/ 里的构建期注入或 fork 自有文件。
   ["src-tauri/tauri.conf.json"]=4
+  # 版本号三件套（发版必改，改动天然只能落在构建入口）：
+  # - build.rs：Cargo/tauri.conf 里只能放 semver 基线，完整版号（1.4.5.Modify26120702）
+  #   必须在构建期从 VERSION 注入（cargo:rustc-env），没有第二个钩子可用。
+  ["src-tauri/build.rs"]=16
+  # - vite.config.ts：同一个完整版号要注入前端（define: __FLYMD_FULL_VERSION__），
+  #   让关于页/ping 显示的版本与产物文件名一致，也只能在这里。
+  ["vite.config.ts"]=22
+  # - appInfo.ts：上游的版本常量出口，改 3 行让它优先用注入值。
+  ["src/core/appInfo.ts"]=12
 )
 # 未列出的上游文件默认预算
 DEFAULT_BUDGET=8

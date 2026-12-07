@@ -49,15 +49,29 @@ function loadForkApi(responses) {
   })
 }
 
-function loadIndexedSearch(forkApi) {
+function loadIndexedSearch(forkApi, spies = {}) {
   const p = new URL('../src/fork/indexedSearch.ts', import.meta.url)
-  return loadCommonJs(transpile(readFileSync(p, 'utf8')), fileURLToPath(p), {
+  const pushedCalls = []
+  const pushed = {
+    warmPushedIndex: (root) => {
+      pushedCalls.push(root)
+      return Promise.resolve(true)
+    },
+  }
+  const androidUri = {
+    isContentUri: (v) => /^content:\/\//i.test(String(v ?? '').trim()),
+  }
+  const mod = loadCommonJs(transpile(readFileSync(p, 'utf8')), fileURLToPath(p), {
     require(id) {
       if (id === './forkApi') return forkApi
       if (id === './searchRank') return rank
+      if (id === './pushedIndex') return pushed
+      if (id === '../core/androidUri') return androidUri
       throw new Error(`unexpected require: ${id}`)
     },
   })
+  mod.__pushedCalls = pushedCalls
+  return mod
 }
 
 function rawHit(over = {}) {
@@ -219,4 +233,35 @@ test('indexedFulltextSearch: 索引可用但零命中返回空数组（区别于
   const bridge = loadIndexedSearch(api)
   const hits = await bridge.indexedFulltextSearch('C:/lib', '没有任何命中', 20)
   assert.deepEqual(plain(hits), [], '零命中返回 []，交给 quickSearch 走原快速扫描')
+})
+
+// ---------------- warmIndex：桌面 / SAF 分流 ----------------
+
+test('warmIndex: 本地库走 search.sync', async () => {
+  const calls = []
+  const api = loadForkApi({
+    'search.sync': (p) => {
+      calls.push(['sync', p.root])
+      return { scanned: 1, added: 1, updated: 0, removed: 0, unchanged: 0, bytes_read: 1, truncated: false, elapsed_ms: 1, fts: true, tokenizer: 'trigram', doc_count: 1 }
+    },
+  })
+  const bridge = loadIndexedSearch(api)
+  await bridge.warmIndex('C:/lib')
+  assert.deepEqual(plain(calls), [['sync', 'C:/lib']])
+  assert.deepEqual(plain(bridge.__pushedCalls), [], '本地库不该走推送通道')
+})
+
+test('warmIndex: content:// 的库交给推送通道（Rust 读不到 SAF）', async () => {
+  const calls = []
+  const api = loadForkApi({
+    'search.sync': (p) => {
+      calls.push(['sync', p.root])
+      throw new Error('SAF 库不该调 sync')
+    },
+  })
+  const bridge = loadIndexedSearch(api)
+  const root = 'content://com.android.externalstorage.documents/tree/primary%3ANotes'
+  await bridge.warmIndex(root)
+  assert.deepEqual(plain(bridge.__pushedCalls), [root], '必须由前端遍历读正文后推送')
+  assert.deepEqual(plain(calls), [], 'content:// 绝不能调 search.sync（后端会明确报错）')
 })

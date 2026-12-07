@@ -25,15 +25,36 @@ git checkout fork/dev && git rebase main                       # 或 merge main
 > 本机 git smart HTTP 访问 github 不通时，可用 `codeload` 的 zip 覆盖导入源码后重建基线
 > （见 commit `0970ce3`），但那样拿不到 commit 历史，只适合应急。
 
-## 2. 硬约束：冲突预算
+## 2. 版本号规则（fork 统一）
 
+```
+<上游基线> . Modify <YYMMDD> <两位序号>
+```
+
+上游基线 `1.4.5` 时：今天第 1 次编译 → `1.4.5.Modify26120701`，第 2 次 → `1.4.5.Modify26120702`；
+明天从 `1.4.5.Modify26120801` 重新从 01 起。**唯一权威是仓库根 `VERSION` 文件**，序号状态在 `.release-seq`。
+
+| 位置 | 存什么 | 为什么 |
+|---|---|---|
+| `VERSION` / `.release-seq` | 完整版号 / 当日序号 | 唯一权威，提交进 git（换机器也能接着编） |
+| `Cargo.toml`、`tauri.conf.json`、`package.json` | 只存 semver 基线 `1.4.5` | 这两个清单**必须是严格 semver**：`1.4.5.Modify...` 会被 cargo（`unexpected character '.' after patch version`）和 tauri-build（`package > version must be a semver string`）直接拒绝 |
+| 产物文件名 | 完整版号 | `dist-port/flymd-1.4.5.Modify26120702-android-arm64-signed.apk` / `-win-x64.exe` |
+| 应用内版本（关于页 / `fork_api` 的 `ping`） | 完整版号 | build.rs 注入 `FLYMD_FULL_VERSION`，vite 注入 `__FLYMD_FULL_VERSION__` |
+
+```bash
+bash scripts/version.sh get     # 打印当前完整版号
+bash scripts/version.sh next    # 取下一个版号（递增当日序号并同步三处清单）
+bash scripts/version.sh sync    # 只同步基线，不递增（构建脚本前置）
+```
+
+## 3. 硬约束：冲突预算
 新增能力一律放进**新文件**，对上游文件只留"挂载点"。门禁：
 
 ```bash
 bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 ```
 
-当前上游文件改动（合计 179 行，门禁 `PASS`，2026-12-07 实测）：
+当前上游文件改动（合计 216 行，门禁 `PASS`，2026-12-07 实测）：
 
 | 文件 | 改动 | 预算 | 内容 |
 |---|---|---|---|
@@ -45,13 +66,16 @@ bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 | `src/fileTree.ts` | 3 行 | 8 | fs 导入切桥 |
 | `src/core/libraryFs.ts` | 2 行 | 4 | fs 导入切桥（逻辑未改） |
 | `src/core/fsSafe.ts` | 2 行 | 8 | fs 导入切桥 |
-| `src/platform-integration.ts` | 2 行 | 8 | 挂 Android 库入口 |
+| `src/platform-integration.ts` | 4 行 | 8 | 挂 Android 库入口 + 索引自动同步 |
+| `src-tauri/build.rs` | 13 行 | 16 | 从 `VERSION` 注入 `FLYMD_FULL_VERSION`（完整版号带后缀，Cargo 里放不了） |
+| `vite.config.ts` | 16 行 | 22 | 同一个完整版号注入前端（`__FLYMD_FULL_VERSION__`） |
+| `src/core/appInfo.ts` | 10 行 | 12 | 版本常量优先取注入值 |
 | `src/ui/librarySettingsDialog.ts` | 8 行 | 8 | 选库目录走 `pickDirectory()` |
 
 > `main.rs` 预算 20 → 60、`platform.ts` 8 → 70：前者是移动端移植的唯一落点，后者上游写的就是 SAF 桩，
 > 属结构性改动，不是功能蔓延。`main.ts`/`libraryFs` 的放宽只是「换 fs 来源」的一两行。
 
-## 3. 新增了什么
+## 4. 新增了什么
 
 ```
 src-tauri/crates/flymd-core/     # 纯 Rust（无 tauri 依赖，可独立单测）
@@ -66,6 +90,8 @@ src/fork/{searchRank,forkApi,indexedSearch,androidLibrary}.ts
 src/core/{androidUri,bridgeCore,fsBridge,base64}.ts   # content:// 透明桥 + 二进制 base64 通道
 tests/android-saf.test.mjs       #   22 条前端断言（虚拟路径 + 桥行为 + 二进制保真）
 scripts/android-build.sh          # Android 一键构建
+scripts/win-build.sh              # Windows 出包（ASCII target + 按完整版号命名）
+scripts/version.sh                # 版本号：<基线>.Modify<YYMMDD><NN>（get/next/base/sync）
 scripts/android/install-saf-plugin.sh          # Kotlin 源码同步进 gen/
 scripts/android/sign-apk.sh                    # 未签名 APK → debug 签名（装机自测）
 scripts/android/vendor-gradle-modules.sh       # Gradle 模块去跨盘
@@ -106,7 +132,8 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 | `search.sync` | `{root}` | 增量同步统计 |
 | `search.list` | `{root, limit=0}` | 索引内全部文档（替代 `listAllFiles`） |
 | `search.query` | `{root, query, mode, limit}` | 命中列表（`mode: path/content/both`） |
-| `search.reindex` | `{root, path}` | 单文件增量（供未来 watcher） |
+| `search.reindex` | `{root, path}` | 单文件增量（供未来 watcher）；**非本地库会明确报错** |
+| `search.push` | `{root, docs:[{rel_path,size,mtime_ms,body?}], full}` | 推送式索引：`content://` 库由前端读好后推过来建索引 |
 | `search.forget` | `{root}` | 删句柄 + 删索引库文件 |
 | `p2p.*` | — | **明确报"未实现"**，不假装成功 |
 
@@ -116,10 +143,16 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 - **分词器**：优先 `trigram`（中文子串可搜），退化 `unicode61`；两者都不可用时纯 LIKE 兜底。
 - **短词**：trigram 对 <3 字符不建索引 → 自动走 `instr(lower(body), lower(?))`。
 - **增量**：按 `(size, mtime)` 判定，未变化的文件不重读正文。
+- **推送式索引（Android SAF）**：Rust 侧读不到 `content://`（必须过 Kotlin 的 `DocumentsContract`），
+  所以 SAF 库的正文由前端 `src/fork/pushedIndex.ts` 遍历 + 读取后走 `search.push` 推过来，
+  索引仍落在同一个 SQLite/FTS5 里 —— 搜索面板还是「一次 IPC」，不是全树扫描。
+  两条硬契约：① `full=true`（全量快照，会删名单外条目）**只在遍历完整时**发；
+  ② 正文读不出来就不传 `body`（后端保留旧正文），绝不传空串。
+  保存后由 `src/core/fsWriteNotify.ts` 广播、`src/fork/indexAutoSync.ts` 防抖后单条重推。
 - **降级契约**：前端任何失败（旧版本无命令 / 非本地路径 / 索引损坏）都返回 `null`，
   自动回退到上游原实现 —— 装了 fork 绝不能比原版更糟。
 
-## 4. 已知限制
+## 5. 已知限制
 
 1. **首次建索引**：4000 文件约 1.8s（release）。启动时会预热，首次打开面板可能仍是原路径。
 2. **PDF** 只索引文件名，不抽正文。
@@ -127,13 +160,13 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
    仍未做：
    - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；
    - 签名走 `scripts/android/sign-apk.sh`（本机 debug keystore），正式发布需换自己的 release keystore；
-   - 桌面端专有能力在 Android 上仍是空操作：索引预热（`fork_api` 只吃本地路径）、WebDAV 同步、文件监听；
+   - 桌面端仍专有的能力：WebDAV 同步、文件监听（索引在 Android 上已通过 `search.push` 打通）；
 4. **索引清理**：换库目录会各留一份 db，暂无过期清理。
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
 6. **构建时间代价**：加了 `[lib]` 后 `flymd` crate 会编两遍（lib + bin），release+LTO 从 ~4.5min 涨到 ~15min。
    如果确定不做移动端，可以删掉 `[lib]` 段换来一半的构建时间。
 
-## 5. 验证命令
+## 6. 验证命令
 
 ```bash
 # 核心（含 4000 文件基准，release）

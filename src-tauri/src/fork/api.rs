@@ -16,7 +16,7 @@
 //!
 //! 为什么走 spawn_blocking：SQLite 首建索引读盘，放在 UI 线程会卡窗口。
 
-use flymd_core::{Hit, Index, Mode, Status, SyncStats};
+use flymd_core::{Hit, Index, Mode, PushDoc, Status, SyncStats};
 use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -52,12 +52,36 @@ fn norm_root(root: &str) -> String {
     }
 }
 
-fn is_non_local(root: &str) -> bool {
-    let r = root.trim().to_ascii_lowercase();
-    r.starts_with("content://")
-        || r.starts_with("file://")
-        || r.starts_with("http://")
-        || r.starts_with("https://")
+/// 库根路径能走哪条索引通道
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RootMode {
+    /// 本机目录：Rust 自己 walk + 读正文（`search.sync`）
+    Local,
+    /// SAF 树（`content://`）：Rust 没法直读，正文必须由前端 `search.push` 推过来
+    Pushed,
+}
+
+/// 索引通道判定 + 可读性校验。
+///
+/// `content://` 单独放行（Android 的库全是这个形态）；`file://` / `http(s)://` 仍然拒绝 ——
+/// 它们既不是 Rust 能 walk 的目录，也不是前端能读正文的 SAF 树，属于「看上去能建、实际建空」
+/// 的伪支持，早报错比晚回退好。
+fn root_mode(root: &str) -> Result<RootMode, String> {
+    let r = root.trim();
+    if r.is_empty() {
+        return Err("root 为空".to_string());
+    }
+    let lower = r.to_ascii_lowercase();
+    if lower.starts_with("content://") {
+        return Ok(RootMode::Pushed);
+    }
+    if lower.starts_with("file://") || lower.starts_with("http://") || lower.starts_with("https://") {
+        return Err(format!("该库路径不支持索引（远程/URL 库请走回退路径）: {r}"));
+    }
+    if !PathBuf::from(r).is_dir() {
+        return Err(format!("库目录不存在: {r}"));
+    }
+    Ok(RootMode::Local)
 }
 
 fn root_hash8(root: &str) -> String {
@@ -89,16 +113,10 @@ fn with_index<T>(
     root: &str,
     f: impl FnOnce(&mut Index) -> Result<T, String>,
 ) -> Result<T, String> {
-    if root.trim().is_empty() {
-        return Err("root 为空".to_string());
-    }
-    if is_non_local(root) {
-        return Err(format!(
-            "该库路径不是本地文件系统路径，索引不可用: {root}（Android SAF / 远程库请走回退路径）"
-        ));
-    }
-    let p = PathBuf::from(root);
-    if !p.is_dir() {
+    let mode = root_mode(root)?;
+    // SAF 树的 root 只是个字符串（索引键 + abs_path 拼接前缀），不存在「目录必须存在」这回事
+    let root_path = PathBuf::from(root.trim());
+    if mode == RootMode::Local && !root_path.is_dir() {
         return Err(format!("库目录不存在: {root}"));
     }
     let key = norm_root(root);
@@ -108,7 +126,7 @@ fn with_index<T>(
 
     if !reg.indexes.contains_key(&key) {
         let db = index_db_path(app, root)?;
-        match Index::open(&db, &p) {
+        match Index::open(&db, &root_path) {
             Ok(ix) => {
                 reg.indexes.insert(key.clone(), ix);
                 reg.last_error = None;
@@ -172,9 +190,12 @@ fn dispatch(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Val
             "ok": true,
             "engine": "fork-api",
             "core": env!("CARGO_PKG_VERSION"),
+            // 完整版号（1.4.5.Modify26120702）：Cargo.toml 里只能是 semver 基线，
+            // 后缀由 build.rs 从仓库根 VERSION 注入，出问题时一眼能对上是哪个构建。
+            "full": option_env!("FLYMD_FULL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             "methods": [
                 "ping", "search.status", "search.sync", "search.list",
-                "search.query", "search.reindex", "search.forget"
+                "search.query", "search.push", "search.reindex", "search.forget"
             ],
         })),
 
@@ -188,8 +209,33 @@ fn dispatch(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Val
 
         "search.sync" => {
             let root = payload_str(payload, "root");
+            if root_mode(&root)? == RootMode::Pushed {
+                return Err(
+                    "该库是 SAF 树（content://），Rust 侧无法直读：请由客户端读正文后用 search.push"
+                        .to_string(),
+                );
+            }
             with_index(app, &root, |ix| {
                 let st: SyncStats = ix.sync()?;
+                to_json(&st)
+            })
+        }
+
+        "search.push" => {
+            let root = payload_str(payload, "root");
+            // full=true 表示这批是全量快照（名单外的条目会被删）
+            let full = payload.get("full").and_then(|v| v.as_bool()).unwrap_or(false);
+            let docs: Vec<PushDoc> = match payload.get("docs") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .map(|v| serde_json::from_value::<PushDoc>(v.clone()))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(|e| format!("docs 解析失败: {e}"))?,
+                Some(Value::Null) | None => return Err("docs 必须是数组".to_string()),
+                Some(_) => return Err("docs 必须是数组".to_string()),
+            };
+            with_index(app, &root, move |ix| {
+                let st = ix.push_batch(docs, full)?;
                 to_json(&st)
             })
         }
@@ -226,6 +272,13 @@ fn dispatch(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Val
             let rel = payload_str(payload, "path");
             if rel.is_empty() {
                 return Err("path 为空".to_string());
+            }
+            if root_mode(&root)? == RootMode::Pushed {
+                // Rust 读不到 SAF 文件：若放行，reindex_one 会走「文件不存在 ⇒ forget」，
+                // 把刚读过的条目从索引里删掉（静默丢结果，比报错难查得多）。
+                return Err(
+                    "该库是 SAF 树（content://）：单文件刷新请用 search.push 只推这一条".to_string(),
+                );
             }
             with_index(app, &root, |ix| Ok(json!({ "updated": ix.reindex_one(&rel)? })))
         }
@@ -291,12 +344,34 @@ mod tests {
     }
 
     #[test]
-    fn non_local_roots_are_detected() {
-        assert!(is_non_local("content://com.android.providers/document/1"));
-        assert!(is_non_local("file:///storage/emulated/0/notes"));
-        assert!(is_non_local("HTTP://example.com/lib"));
-        assert!(!is_non_local("C:/Lib/Notes"));
-        assert!(!is_non_local("/home/u/lib"));
+    fn root_mode_routes_saf_to_push_and_rejects_urls() {
+        // Android SAF 树：必须在 Rust 侧放行（否则搜索面板永远回退到全树遍历）
+        assert_eq!(
+            root_mode("content://com.android.externalstorage.documents/tree/primary%3ANotes"),
+            Ok(RootMode::Pushed)
+        );
+        assert_eq!(
+            root_mode("  CONTENT://provider/tree/x  "),
+            Ok(RootMode::Pushed),
+            "协议名大小写不敏感"
+        );
+        // 远程 / URL 库：既不能 walk 也不能推，明确拒绝而不是建个空索引
+        assert!(root_mode("file:///storage/emulated/0/notes").is_err());
+        assert!(root_mode("HTTP://example.com/lib").is_err());
+        // 空 root 与不存在的本地目录都要报错
+        assert!(root_mode("   ").is_err());
+        assert!(root_mode("C:/definitely/not/here").is_err());
+        // 真实存在的目录走 Local
+        let tmp = std::env::temp_dir();
+        assert_eq!(root_mode(&tmp.to_string_lossy()), Ok(RootMode::Local));
+    }
+
+    #[test]
+    fn pushed_root_gets_its_own_index_db_key() {
+        let a = root_hash8("content://provider/tree/primary%3ANotes");
+        let b = root_hash8("content://provider/tree/primary%3AOther");
+        assert_ne!(a, b, "两个不同的 SAF 库不能共用同一个索引文件");
+        assert_eq!(root_hash8("content://provider/tree/primary%3ANotes/"), a, "尾斜杠归一");
     }
 
     #[test]
