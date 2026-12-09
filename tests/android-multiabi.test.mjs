@@ -108,11 +108,74 @@ test('构建脚本：引用新工具链名，且把多 target 作为一组传给
   // 四个架构的陈旧 CMake 缓存都要清：漏一个，搬家后那条 ABI 的构建就报
   // "CMakeCache.txt directory ... is different"
   for (const triple of ['aarch64-linux-android', 'armv7-linux-androideabi', 'i686-linux-android', 'x86_64-linux-android']) {
-    assert.match(src, new RegExp(`purge_stale_cmake ${triple}\\b`), `没有清理 ${triple} 的陈旧 CMake 缓存`)
+    assert.match(src, new RegExp(`purge_stale_cmake[^\\n]*${triple}\\b`), `没有清理 ${triple} 的陈旧 CMake 缓存`)
   }
 })
 
+// ── 陈旧 CMake 缓存清理 ────────────────────────────────────────────────────
+
+const PURGE_SH = path.join(ROOT, 'scripts', 'android', 'purge-stale-cmake.sh')
+
+/** 造一个 cmake-rs 的构建目录：<root>/<triple>/release/build/<crate>/out/build/CMakeCache.txt
+ *  cacheToolchain / includePath 可以不同 —— 本机真实踩到的就是"缓存里已是新路径、
+ *  但 CMakeSystem.cmake 里 include 的还是旧文件名"，只有分开传才测得到那个判据。 */
+function makeCmakeCache(root, triple, crate, { includePath, cacheToolchain = includePath, cacheDirLine = true }) {
+  const buildDir = path.join(root, triple, 'release', 'build', crate, 'out', 'build')
+  const sysDir = path.join(buildDir, 'CMakeFiles', '3.22.1-x')
+  mkdirSync(sysDir, { recursive: true })
+  const cache = path.join(buildDir, 'CMakeCache.txt')
+  const lines = ['# fake cache']
+  if (cacheDirLine) lines.push(`CMAKE_CACHEFILE_DIR:INTERNAL=${buildDir.replace(/\\/g, '/')}`)
+  lines.push(`CMAKE_TOOLCHAIN_FILE:UNINITIALIZED=${cacheToolchain}`)
+  writeFileSync(cache, lines.join('\n') + '\n')
+  writeFileSync(path.join(sysDir, 'CMakeSystem.cmake'), `include("${includePath}")\n`)
+  return { buildDir, crateDir: path.join(root, triple, 'release', 'build', crate) }
+}
+
+const runPurge = (root, triple) =>
+  spawnSync('bash', ['-c', `. "$1"; purge_stale_cmake "$2" "$3"`, 'bash', PURGE_SH, root, triple], { encoding: 'utf8' })
+
+test('工具链改名后遗留的缓存会被清掉（否则 cmake 报 include 找不到文件，看着像源码问题）', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'flymd-purge-'))
+  // 真实情形：-D 已把 CMAKE_TOOLCHAIN_FILE 更新成新路径（文件存在），
+  // 但 CMakeSystem.cmake 是上一轮生成的，include 的还是改名前的旧文件（不存在）。
+  const newTc = path.join(root, 'scripts', 'android-toolchain.cmake')
+  mkdirSync(path.dirname(newTc), { recursive: true })
+  writeFileSync(newTc, '# new toolchain')
+  const oldTc = path.join(root, 'scripts', 'aarch64-toolchain.cmake') // 故意不创建
+  const { crateDir } = makeCmakeCache(root, 'aarch64-linux-android', 'aws-lc-sys-deadbeef', {
+    includePath: oldTc,
+    cacheToolchain: newTc,
+  })
+
+  const r = runPurge(root, 'aarch64-linux-android')
+  assert.equal(r.status, 0, r.stderr)
+  assert.ok(!existsSync(crateDir), 'CMakeSystem.cmake include 的 toolchain 已不存在，缓存却仍被复用')
+  assert.match(r.stdout, /清理失效的 CMake 缓存/)
+})
+
+test('健康的缓存不会被清（否则每次出包都重编 aws-lc，白等 20 分钟）', () => {
+  const root = mkdtempSync(path.join(os.tmpdir(), 'flymd-purge-ok-'))
+  const tcDir = path.join(root, 'scripts')
+  mkdirSync(tcDir, { recursive: true })
+  const tc = path.join(tcDir, 'android-toolchain.cmake')
+  writeFileSync(tc, '# real toolchain')
+  const { crateDir } = makeCmakeCache(root, 'armv7-linux-androideabi', 'aws-lc-sys-cafe', { includePath: tc })
+
+  const r = runPurge(root, 'armv7-linux-androideabi')
+  assert.equal(r.status, 0, r.stderr)
+  assert.ok(existsSync(crateDir), '健康的缓存被误删了 —— 多 ABI 出包的代价就是每架构重编一遍')
+  assert.doesNotMatch(r.stdout, /清理失效/, r.stdout)
+})
+
+test('构建脚本已把清理逻辑交给共用文件（三处判据只有一份实现）', () => {
+  const src = readFileSync(BUILD_SH, 'utf8')
+  assert.match(src, /purge-stale-cmake\.sh/, '没有引用可测的清理脚本')
+  assert.ok(!/purge_stale_cmake\(\)\s*\{/.test(src), '函数体又被复制回构建脚本，测试就咬不住了')
+})
+
 // ── 产物命名：真跑 sign-apk.sh ──────────────────────────────────────────────
+
 
 const FAKE_APKSIGNER = `#!/usr/bin/env bash
 set -euo pipefail

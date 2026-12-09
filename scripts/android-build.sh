@@ -87,29 +87,14 @@ node scripts/ensure-icons.cjs
 # 且产物会写回只读 registry 目录。复制进工程再用 settings.gradle 覆盖目录。
 bash "$REPO_ROOT/scripts/android/vendor-gradle-modules.sh"
 
-# 仓库搬过家（target/ 一起搬过来）时，crate 的 CMakeCache.txt 里还写着旧绝对路径，
-# cmake 会报 "CMakeCache.txt directory ... is different than the directory ..." 后失败。
-# 判据照抄 cmake 自己那一条：缓存里记的 CMAKE_CACHEFILE_DIR ≠ 当前 build 目录 ⇒ 删掉整个 crate 构建目录重配。
-purge_stale_cmake() {
-  local target_dir="$CARGO_TARGET_DIR/$1/release/build"
-  [ -d "$target_dir" ] || return 0
-  while IFS= read -r cache; do
-    [ -n "$cache" ] || continue
-    local stored actual
-    stored="$(sed -n 's/^CMAKE_CACHEFILE_DIR:INTERNAL=//p' "$cache" | head -1 | tr '\\' '/' | tr 'A-Z' 'a-z')"
-    actual="$(dirname "$cache" | tr '\\' '/' | tr 'A-Z' 'a-z')"
-    if [ -n "$stored" ] && [ "$stored" != "$actual" ]; then
-      local crate_dir
-      crate_dir="$(dirname "$(dirname "$(dirname "$cache")")")"
-      echo "[android-build] 清理路径失效的 CMake 缓存: $crate_dir"
-      rm -rf "$crate_dir"
-    fi
-  done < <(find "$target_dir" -name CMakeCache.txt -type f 2>/dev/null)
-}
-purge_stale_cmake aarch64-linux-android
-purge_stale_cmake armv7-linux-androideabi
-purge_stale_cmake i686-linux-android
-purge_stale_cmake x86_64-linux-android
+# 陈旧 CMake 缓存必须清（经销判别详细说明见 scripts/android/purge-stale-cmake.sh，
+# 三种失效情形都会把报错指向别处，最容易误判成源码问题）。
+# shellcheck source=android/purge-stale-cmake.sh
+. "$REPO_ROOT/scripts/android/purge-stale-cmake.sh"
+purge_stale_cmake "$CARGO_TARGET_DIR" aarch64-linux-android
+purge_stale_cmake "$CARGO_TARGET_DIR" armv7-linux-androideabi
+purge_stale_cmake "$CARGO_TARGET_DIR" i686-linux-android
+purge_stale_cmake "$CARGO_TARGET_DIR" x86_64-linux-android
 
 # SAF 插件源码（gen/ 被 gitignore，真源码在 src-tauri/mobile/android/）
 bash "$REPO_ROOT/scripts/android/install-saf-plugin.sh"
