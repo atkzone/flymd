@@ -35,11 +35,12 @@ fi
 # 预算表：上游文件 -> 允许的最大改动行数（增+删）
 # 原则：新功能一律进新文件；对上游只留"挂载点"级改动。
 declare -A BUDGET=(
-  # main.rs：搜索挂载点(8) + 移动端移植(27) —— 上游 Android 支持本身是桩，
+  # lib.rs（原来的 main.rs）：搜索挂载点(8) + 移动端移植(27) —— 上游 Android 支持本身是桩，
   # 桌面独占的 window-state 插件 / set_focus / show / 桩函数里的 `let _ = 原名;`
-  # 全部要就地打 cfg 或删掉，这些改动天然只能落在 main.rs，故放宽到 60。
-  ["src-tauri/src/main.rs"]=60
-  ["src-tauri/Cargo.toml"]=12
+  # 全部要就地打 cfg 或删掉，这些改动天然只能落在 crate root，故放宽到 60。
+  # 1.4.5.Modify26121005 起该文件由 main.rs 改名为 lib.rs（bin 改成薄壳，见 MIGRATED_FROM）。
+  ["src-tauri/src/lib.rs"]=60
+  ["src-tauri/Cargo.toml"]=16
   ["src/ui/quickSearch.ts"]=40
   # main.ts：移动端落地点 —— fs 导入切桥(2) + 选库目录走平台入口(8)
   ["src/main.ts"]=24
@@ -87,8 +88,75 @@ declare -A BUDGET=(
 DEFAULT_BUDGET=8
 # 生成物：冲突不需要人工合（重跑工具即可再生），不计预算
 EXEMPT_FILES=("src-tauri/Cargo.lock" "package-lock.json")
+# fork 完全重写的文件：上游那个路径下的内容已经不在了，同步上游时要靠人把改动搬进
+# 新位置（这里就是 lib.rs），所以按「上游文件改动行数」计预算没有意义。
+FORK_OWNED_FILES=(
+  # 上游 main.rs 是 2900 行的 crate root；fork 把它整体搬到 lib.rs，
+  # main.rs 只剩 4 行薄壳（`#![windows_subsystem]` + `flymd_lib::run()`）。
+  # 上游若改 main.rs，我们要手动搬进 lib.rs，这个成本已经体现在 lib.rs 的预算里。
+  "src-tauri/src/main.rs"
+)
 # 允许整体新增/重写、不计预算的新文件前缀（fork 自有）
 NEW_FILE_PREFIXES=("src/fork/" "src-tauri/src/fork/" "src-tauri/crates/" "scripts/check-conflict-budget.sh" "tests/fork-")
+
+# 搬迁映射：当前路径 -> 基线里的原路径（内容来自哪儿）。
+#
+# 为什么不直接用 `git diff -M` 的 rename 配对：rename 检测只在「新增路径」和
+# 「删除路径」之间配对。而这里原路径 main.rs **没有被删除**（它变成了薄壳），
+# 于是 lib.rs 的新增行配不上任何删除行 —— 路径 diff 会报「main.rs 删 2876 行、
+# lib.rs 增 2899 行」，全文件级别的假 FAIL。
+#
+# 所以这类文件改走「内容对内容」的比较：拿基线里的原文件与当前文件逐行 diff。
+# 这恰好也是我们真正关心的数（相对上游改了多少行），不受路径变更影响。
+declare -A MIGRATED_FROM=(
+  ["src-tauri/src/lib.rs"]="src-tauri/src/main.rs"
+)
+
+# 内容级 churn：基线里的 $2 与工作区的 $1 之间有多少增删行。
+content_churn() {
+  local cur="$1" base_path="$2" tmp n
+  tmp="$(mktemp 2>/dev/null)" || tmp="/tmp/.budget-churn.$$"
+  if ! git show "${BASE}:${base_path}" > "$tmp" 2>/dev/null; then
+    rm -f "$tmp"
+    printf '0'
+    return
+  fi
+  n="$(diff -u "$tmp" "$cur" 2>/dev/null | awk '/^--- /{next} /^\+\+\+ /{next} /^[+-]/{n++} END{print n+0}')"
+  rm -f "$tmp"
+  printf '%s' "${n:-0}"
+}
+
+# rename 在 `git diff --numstat` 里是压缩形态：
+#   src-tauri/src/{main.rs => lib.rs}      目录相同
+#   a/b/{x => y}/c.ts                     目录名被改
+#   old/path.rs => new/path.rs             路径完全不同
+# 三种都要还原成「新路径」，否则后面按路径查基线 / 查预算全部落空。
+# （注意：bash 的 `[[ =~ ]]` 在这里不可靠，用纯字符串操作。）
+expand_rename() {
+  local f="$1" pre body new suf
+  if [[ "$f" != *"=>"* ]]; then
+    printf '%s' "$f"
+    return
+  fi
+  if [[ "$f" == *"{"*"}"* ]]; then
+    pre="${f%%\{*}"
+    body="${f#*\{}"
+    new="${body##*=>}"
+    suf=""
+    if [[ "$new" == *"}"* ]]; then
+      suf="${new#*\}}"
+      new="${new%%\}*}"
+    fi
+    new="${new#"${new%%[![:space:]]*}"}"
+    new="${new%"${new##*[![:space:]]}"}"
+    printf '%s%s%s' "$pre" "$new" "$suf"
+  else
+    new="${f##*=>}"
+    new="${new#"${new%%[![:space:]]*}"}"
+    new="${new%"${new##*[![:space:]]}"}"
+    printf '%s' "$new"
+  fi
+}
 
 total=0
 violations=0
@@ -102,9 +170,28 @@ while IFS=$'\t' read -r added deleted file; do
   [ "$deleted" = "-" ] && deleted=0
   churn=$((added + deleted))
 
-  # 只关心「基线里已存在」的文件；新增文件不算冲突预算
-  if ! git cat-file -e "${BASE}:${file}" 2>/dev/null; then
-    continue
+  # rename 的压缩路径先还原成新路径再查表
+  file="$(expand_rename "$file")"
+
+  # fork 完全重写的文件：不计预算（理由见 FORK_OWNED_FILES）
+  fork_owned=0
+  for e in "${FORK_OWNED_FILES[@]}"; do
+    [ "$file" = "$e" ] && fork_owned=1
+  done
+  [ "$fork_owned" = "1" ] && continue
+
+  # 搬迁文件走内容级比较（路径 diff 会把整文件算成删+增，见 MIGRATED_FROM）
+  if [ -n "${MIGRATED_FROM[$file]:-}" ]; then
+    baseline_path="${MIGRATED_FROM[$file]}"
+    if ! git cat-file -e "${BASE}:${baseline_path}" 2>/dev/null; then
+      continue
+    fi
+    churn="$(content_churn "$file" "$baseline_path")"
+  else
+    # 只关心「基线里已存在」的文件；新增文件不算冲突预算
+    if ! git cat-file -e "${BASE}:${file}" 2>/dev/null; then
+      continue
+    fi
   fi
   skip=0
   for e in "${EXEMPT_FILES[@]}"; do
@@ -123,7 +210,10 @@ while IFS=$'\t' read -r added deleted file; do
   else
     printf '%-52s %6d %6d %s\n' "$file" "$churn" "$budget" "ok"
   fi
-done < <(git diff --numstat "$BASE" -- . 2>/dev/null)
+  # 显式 -M 开 rename 检测：默认值受 user/CI 的 diff.renames 配置影响，
+  # 关掉时 `src-tauri/src/{main.rs => lib.rs}` 会变成「删 2882 行 + 增 2903 行」，
+  # 预算门禁当场误报 FAIL（lib.rs 是从 main.rs 改名而来，改动只有 48 行）。
+done < <(git diff -M --numstat "$BASE" -- . 2>/dev/null)
 
 echo "--------------------------------------------------------------------------------"
 echo "基线: $BASE   上游文件改动合计: $total 行   超预算文件: $violations"

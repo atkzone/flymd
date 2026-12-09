@@ -54,13 +54,13 @@ bash scripts/version.sh sync    # 只同步基线，不递增（构建脚本前�
 bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 ```
 
-当前上游文件改动（合计 291 行，门禁 `PASS`，2026-12-09 实测）：
+当前上游文件改动（合计 311 行，门禁 `PASS`，2026-12-10 实测）：
 
 | 文件 | 改动 | 预算 | 内容 |
 |---|---|---|---|
-| `src-tauri/src/main.rs` | 41 行 | 60 | `mod fork;` + `fork_api`/`android_fs` 注册 + 移动端移植（桌面独占插件/`set_focus`/`show` 打 `cfg`、上游 Android 桩函数里多余的 `let _ =`） |
-| `src-tauri/Cargo.toml` | 10 行 | 12 | path 依赖 `flymd-core`；`trash` 依赖下沉到 core |
-| `src/main.ts` | 18 行 | 24 | `getLibraryRoot` 预热索引；fs 导入切桥；选库目录走 `pickDirectory()` |
+| `src-tauri/src/lib.rs` | 48 行 | 60 | **crate 主体**（原 `main.rs` 改名而来）：`mod fork;` + `fork_api`/`android_fs` 注册 + 移动端移植（桌面独占插件/`set_focus`/`show` 打 `cfg`、上游 Android 桩函数里多余的 `let _ =`）。`main.rs` 已拆成薄壳，见「构建结构」节 |
+| `src-tauri/Cargo.toml` | 16 行 | 16 | path 依赖 `flymd-core`；`trash` 依赖下沉到 core；`[lib] path` 指 `src/lib.rs` + `[[bin]]` 显式声明（否则双编） |
+| `src/main.ts` | 21 行 | 24 | `getLibraryRoot` 预热索引；fs 导入切桥；选库目录走 `pickDirectory()` |
 | `src/platform.ts` | 57 行 | 70 | 上游这份文件本身就是「Android 走 SAF」的空壳，这里把它填实 |
 | `src/ui/quickSearch.ts` | 31 行 | 40 | `show()` 读索引清单；`runFulltextFast` 先查索引 |
 | `src/fileTree.ts` | 3 行 | 8 | fs 导入切桥 |
@@ -70,13 +70,14 @@ bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 | `tests/library-regressions.test.mjs` | 5 行 | 8 | 回归断言追加 |
 | `src/core/libraryFs.ts` | 16 行 | 20 | `listAllFiles` 加 `fresh` 透传（否则轮询/预热读旧缓存） |
 | `src/extensions/webdavSync.ts` | 43 行 | 50 | 7 个 fs 函数换桥 + 3 处 baseDir 改绝对路径 + 2 处扫描 `fresh` |
-| `src-tauri/build.rs` | 13 行 | 16 | 从 `VERSION` 注入 `FLYMD_FULL_VERSION`（完整版号带后缀，Cargo 里放不了） |
+| `src-tauri/build.rs` | 11 行 | 16 | 从 `VERSION` 注入 `FLYMD_FULL_VERSION`（完整版号带后缀，Cargo 里放不了） |
 | `vite.config.ts` | 16 行 | 22 | 同一个完整版号注入前端（`__FLYMD_FULL_VERSION__`） |
 | `src/core/appInfo.ts` | 10 行 | 12 | 版本常量优先取注入值 |
-| `src/ui/librarySettingsDialog.ts` | 8 行 | 8 | 选库目录走 `pickDirectory()` |
+| `src/ui/librarySettingsDialog.ts` | 12 行 | 16 | 选库目录走 `pickDirectory()` + 挂「索引」面板（DOM/逻辑在 `src/fork/indexSettings.ts`） |
 
-> `main.rs` 预算 20 → 60、`platform.ts` 8 → 70：前者是移动端移植的唯一落点，后者上游写的就是 SAF 桩，
+> `lib.rs` 预算 20 → 60、`platform.ts` 8 → 70：前者是移动端移植的唯一落点，后者上游写的就是 SAF 桩，
 > 属结构性改动，不是功能蔓延。`main.ts`/`libraryFs` 的放宽只是「换 fs 来源」的一两行。
+> `main.rs` 反向收紧到 8 行：它现在只是 4 行薄壳，任何业务代码出现在那里都意味着双编复活。
 
 ## 4. 新增了什么
 
@@ -323,6 +324,41 @@ properties 用 `key=value` 白名单解析，**不用 `source`**：那等于执�
 
 临时只想出个自测包、又不想动配置文件：`FLYMD_KEYSTORE=- bash scripts/android-build.sh`。
 
+### 构建结构：lib 是实现，bin 是薄壳
+
+Tauri 移动端要求 crate 暴露 lib 目标（`mobile_entry_point` 进 lib，Android 侧
+`System.loadLibrary` 加载 `libflymd_lib.so`），桌面侧跑的是 bin。两者曾经共用
+`path = "src/main.rs"`，于是**同一个 crate 被编两遍**：lib 一套 staticlib/cdylib/rlib、
+bin 一套可执行，release+LTO 下每套都要走完整优化流水线 —— 4.5min 变 ~15min。
+
+现在拆成两个文件：
+
+| 文件 | 目标 | 内容 |
+|---|---|---|
+| `src-tauri/src/lib.rs` | `[lib] name = "flymd_lib"` | 全部实现 + `pub fn run()` + `#[cfg_attr(mobile, tauri::mobile_entry_point)]` |
+| `src-tauri/src/main.rs` | `[[bin]] name = "flymd"` | `#![windows_subsystem]` + `flymd_lib::run()`，有效代码 3 行 |
+
+三条不能破的线（`tests/build-shape.test.mjs` 咬住）：
+
+1. **`main.rs` 不许长**：有效代码 ≤ 8 行，且不许出现 `tauri::Builder` / `mod fork` / `pub fn run`。
+   业务代码一旦被抄回 bin，双编就回来了 —— 而这件事**编译能过、测试全绿、真机也能跑**，
+   唯一表现是「出包怎么这么慢」。
+2. **两个 path 不许相同**：`[lib] path` 与 bin path 相同，就是双编的判据本身。
+3. **lib 名三方一致**：`[lib] name` / `main.rs` 的 `flymd_lib::run()` / Android 生成代码的
+   `System.loadLibrary("flymd_lib")`。前两者不一致编译期就报错；**第三者不一致编译全过，
+   装机启动才 `UnsatisfiedLinkError`** —— 只能靠静态断言咬（`gen/android` 未生成时跳过该侧）。
+
+`windows_subsystem` 必须留在 `main.rs`（那是 bin 属性）：放 lib 里不生效，Windows release
+会多出一个控制台窗口。
+
+连带影响两处：
+
+- crate root 的测试（`fork::api` / `fork::mobile` 共 12 条）现在挂在 lib 上，
+  门禁命令从 `cargo test --bin flymd` 改成 `cargo test --lib`（`--bin` 只会跑薄壳，0 条）。
+- 冲突预算门禁要能识别 rename：`git diff --numstat` 把改名报成 `dir/{old => new}`，
+  不展开就查不到预算表，`lib.rs` 会被当成「新增文件」免费放过（`BASELINE_ALIAS` 记着
+  `lib.rs ← main.rs`）。
+
 ## 5. 已知限制
 
 1. **首次建索引**：4000 文件约 1.8s（release，桌面）。启动时会预热；索引为空时会弹进度提示
@@ -342,8 +378,8 @@ properties 用 `key=value` 白名单解析，**不用 `source`**：那等于执�
 4. **索引清理**：幽灵条目清理、过期 db 清理、手动「重建 / 清空 / 清理过期库」入口都已做
    （库设置 → 索引，见上节）；删掉的库需重启才回收内存句柄，属预期。
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
-6. **构建时间代价**：加了 `[lib]` 后 `flymd` crate 会编两遍（lib + bin），release+LTO 从 ~4.5min 涨到 ~15min。
-   如果确定不做移动端，可以删掉 `[lib]` 段换来一半的构建时间。
+6. **构建时间代价**：已修（1.4.5.Modify26121005）。`main.rs` 现在是 4 行薄壳，
+   release+LTO 不再把 2900 行编两遍 —— 机制见上节「构建结构：lib 是实现，bin 是薄壳」。
 
 ## 6. 验证命令
 
@@ -352,8 +388,8 @@ properties 用 `key=value` 白名单解析，**不用 `source`**：那等于执�
 cargo test --manifest-path src-tauri/crates/flymd-core/Cargo.toml
 cargo test --release --manifest-path src-tauri/crates/flymd-core/Cargo.toml --test index bench_4000_files -- --ignored --nocapture
 
-# 命令层
-cd src-tauri && cargo test --release --bin flymd
+# 命令层（crate root 的测试都挂在这里；bin 已拆成薄壳，`--bin` 跑不到它们）
+cd src-tauri && cargo test --release --lib
 
 # 前端
 cd .. && npm test
