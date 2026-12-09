@@ -70,6 +70,12 @@ declare -A BUDGET=(
   ["vite.config.ts"]=22
   # - appInfo.ts：上游的版本常量出口，改 3 行让它优先用注入值。
   ["src/core/appInfo.ts"]=12
+  # librarySettingsDialog.ts：两处必然改动，都在「库设置」这一个对话框里 ——
+  #   1) 选库目录必须走平台入口 pickDirectory：上游写死的 open({directory:true}) 在 Android 上
+  #      根本打不开 SAF 树选择器（选库这一步就废了），所以这里必然要换；
+  #   2) 挂「索引」面板（状态 / 重建 / 清空 / 清理过期库）。整块 DOM 与全部逻辑在
+  #      src/fork/indexSettings.ts，这里只有 import + 一行挂载。
+  ["src/ui/librarySettingsDialog.ts"]=16
   # webdavSync.ts：Android 上必须让同步能跑 SAF 库。改动全部是「换 fs 来源 + 换路径形态」：
   #   - 7 个 fs 函数从 @tauri-apps/plugin-fs 换成 core/fsBridge（桥按 content:// 分流）；
   #   - 3 处 BaseDirectory.AppLocalData 改绝对路径（桥只吃绝对路径）；

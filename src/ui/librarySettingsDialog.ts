@@ -8,6 +8,7 @@ import { openRenameDialog } from './linkDialogs'
 import { ask, open } from '@tauri-apps/plugin-dialog'
 import { normalizePath as normalizeFsPath } from '../core/fsSafe'
 import { pickDirectory } from '../platform'
+import { mountIndexSettings } from '../fork/indexSettings'
 
 type Opts = {
   // 通知外部刷新 UI（例如库侧栏的库列表）
@@ -128,6 +129,9 @@ export async function openLibrarySettingsDialog(opts: Opts = {}): Promise<void> 
     </div>
   `
   document.body.appendChild(overlay)
+
+  // fork：索引状态 / 重建 / 清空 / 清理过期库（整块自有 DOM，上游只留这一个挂载点）
+  try { mountIndexSettings(overlay) } catch (e) { console.warn('[库设置] 索引面板挂载失败', e) }
 
   const close = () => {
     try { overlay.remove() } catch {}

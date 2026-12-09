@@ -54,6 +54,8 @@ export const OVERLAY_LAYERS: LayerSpec[] = [
   { name: 'rename', host: '#rename-overlay', shownBy: 'hidden', button: '#rename-cancel' },
   { name: 'link', host: '#link-overlay', shownBy: 'hidden', button: '#link-cancel' },
   { name: 'uploader', host: '#uploader-overlay', shownBy: 'hidden', button: '#upl-close' },
+  // 库设置：创建即显示、关闭整块 remove（和确认框一样是 presence 型）
+  { name: 'lib-settings', host: '#lib-settings-overlay', shownBy: 'presence', button: '#lib-settings-close' },
   // 同步日志 / 同步面板都是 upl-overlay + hidden（不是 ext-overlay 的 show 型）
   { name: 'sync-log', host: '#sync-log-overlay', shownBy: 'hidden', button: '#sync-log-close' },
   { name: 'sync', host: '#sync-overlay', shownBy: 'hidden', button: '#sync-close' },
