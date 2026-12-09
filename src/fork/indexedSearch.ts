@@ -14,6 +14,7 @@ import {
   forkIndexSync,
 } from './forkApi'
 import { warmPushedIndex } from './pushedIndex'
+import { beginIndexNotice } from './indexNotice'
 import { isContentUri } from '../core/androidUri'
 import { hitToEntry, type ForkHit, type SearchMode } from './searchRank'
 
@@ -37,13 +38,34 @@ export async function loadLibraryFiles(root: string): Promise<LibEntryLite[] | n
 /** 后台增量同步（不阻塞 UI，失败静默） */
 export async function warmIndex(root: string): Promise<void> {
   if (!root) return
+
+  // 只有「索引里还一条都没有」才是首次建索引 —— 那种情况慢到需要给用户一个交代；
+  // 已有索引的增量同步通常是毫秒级，弹提示反而是噪音。
+  let first = false
+  try {
+    const st = await forkIndexStatus(root)
+    first = !st || st.docCount <= 0
+  } catch {}
+  const notice = first ? beginIndexNotice(root) : null
+
   try {
     // SAF 树（content://）：Rust 读不到，必须由前端遍历 + 读正文后推送建索引
     if (isContentUri(root)) {
-      await warmPushedIndex(root)
+      const ok = await warmPushedIndex(root, {
+        onProgress: notice ? (p) => notice.progress(p.done, p.total) : undefined,
+      })
+      let count: number | null = null
+      if (ok) {
+        try {
+          const st = await forkIndexStatus(root)
+          count = st ? st.docCount : null
+        } catch {}
+      }
+      notice?.done(ok, count)
       return
     }
     const st = await forkIndexSync(root)
+    notice?.done(!!st, st ? st.docCount : null)
     if (st) {
       try {
         console.info(
@@ -52,7 +74,9 @@ export async function warmIndex(root: string): Promise<void> {
         )
       } catch {}
     }
-  } catch {}
+  } catch (e) {
+    notice?.done(false, null)
+  }
 }
 
 /** 全文检索：null=索引不可用（回退原实现）；[]=索引可用但无命中 */

@@ -287,6 +287,45 @@ test('warmPushedIndex: 成功后再调用不重复遍历（结果被缓存）', 
   assert.equal(h.listCalls, 1)
 })
 
+test('warmPushedIndex: 每推完一批报一次进度（首次建索引的 UI 全靠它）', async () => {
+  // 多一个批次才能看出「不是一次性报总数」：64 / 65
+  const chunk = 64
+  const count = chunk + 1
+  const entries = Array.from({ length: count }, (_, i) => entry(`f${i}.md`, `f${i}.md`))
+  const files = {}
+  for (let i = 0; i < count; i += 1) files[`${TREE}/f${i}.md`] = { text: `正文${i}` }
+  const h = makeHarness({ entries, files })
+
+  const seen = []
+  const ok = await h.mod.warmPushedIndex(TREE, { onProgress: (p) => seen.push({ ...p }) })
+  assert.equal(ok, true)
+  assert.equal(h.pushes.length, 2, '65 条应分成两批推')
+  assert.deepEqual(
+    seen.map((p) => p.done),
+    [chunk, count],
+    '进度必须跟着批次递进，而且最后一条要等于总数',
+  )
+  assert.ok(seen.every((p) => p.total === count), '总量每批都一样，UI 才算得出百分比')
+  assert.deepEqual(h.pushes.map((p) => p.full), [false, true], '只有最后一批是全量快照')
+})
+
+test('warmPushedIndex: onProgress 抛错不能把建索引弄挂', async () => {
+  const entries = Array.from({ length: 3 }, (_, i) => entry(`f${i}.md`, `f${i}.md`))
+  const files = {}
+  for (let i = 0; i < 3; i += 1) files[`${TREE}/f${i}.md`] = { text: 'x' }
+  const h = makeHarness({ entries, files })
+  let hits = 0
+  const ok = await h.mod.warmPushedIndex(TREE, {
+    onProgress: () => {
+      hits += 1
+      throw new Error('UI 炸了')
+    },
+  })
+  assert.equal(ok, true, '提示层炸了不许影响索引本身')
+  assert.equal(h.pushes.length, 1)
+  assert.equal(hits, 1)
+})
+
 test('warmPushedIndex: 真空库发一次空全量快照（否则删光的文件永远是幽灵条目）', async () => {
   const empty = makeHarness({ entries: [] })
   // 之前这里是「空就跑」：库被清空后索引永远不清，搜索命中点不开的条目且永不自愈

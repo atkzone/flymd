@@ -241,6 +241,21 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 - **降级契约**：前端任何失败（旧版本无命令 / 非本地路径 / 索引损坏）都返回 `null`，
   自动回退到上游原实现 —— 装了 fork 绝不能比原版更糟。
 
+### 首次建索引的进度提示
+
+`src/fork/indexNotice.ts`。Android 首次进库要把整库正文读一遍再推给 Rust（4000 篇几秒~十几秒），
+这段时间搜索面板还是上游的全树扫描 —— 用户只觉得「卡」+「搜不到刚写的笔记」，完全不知道后台在干嘛。
+
+- **只在首次建索引时弹**（`search.status.docCount <= 0`）；已有索引的增量同步是毫秒级，弹了就是噪音。
+- **快于 700ms 且成功 → 一次都不弹**；快于 700ms 但失败 → 仍然弹（否则用户以为建好了）。
+- 进度来自 `warmPushedIndex` 的 `onProgress`（每批 `PUSH_CHUNK=64` 报一次 done/total）；
+  桌面走 `search.sync` 拿不到分批进度，只显示「正在建立搜索索引…」。
+- 文案：`正在建立搜索索引… 1200/4000` → `搜索索引就绪 · 4000 篇`；
+  失败是 `索引建立失败 · 本次搜索改用全盘扫描`（红色，停留 6s）。
+- 同一库共用一个提示（搜索面板反复打开会反复 `warmIndex`）；提示 `pointer-events:none`，
+  不挡操作，也不登记进返回键层表。DOM 只用 `createElement/style/textContent`，没有额外 CSS 依赖。
+- 回调抛错全部吞掉：提示层炸了绝不能让建索引跟着挂。
+
 ### WebDAV 同步在 Android 上怎么跑通
 
 `src/extensions/webdavSync.ts` 是上游 3400 行的同步模块，原本直接 `import { readDir, stat, ... } from '@tauri-apps/plugin-fs'`。
@@ -275,7 +290,8 @@ HTTP 仍走 `plugin-http`（动态 import 优先，裸 `fetch` 只作兜底）�
 
 ## 5. 已知限制
 
-1. **首次建索引**：4000 文件约 1.8s（release）。启动时会预热，首次打开面板可能仍是原路径。
+1. **首次建索引**：4000 文件约 1.8s（release，桌面）。启动时会预热；索引为空时会弹进度提示
+   （见下节），建完前搜索面板仍走上游全路径扫描 —— 这是设计上的降级，不是故障。
 2. **PDF** 已抽正文（桌面走 Rust `pdf-extract`，Android 走 WebView 里的 pdfjs），但有边界：
    - 只抽前 40 页、最多 12 万字符（前端）/ 17 万字符（Rust，按 3 字节/字的 UTF-8 最坏宽度折算）；
    - **扫描件 / 图片型 PDF 抽不出字**（那是 OCR 的活，本轮不做）；

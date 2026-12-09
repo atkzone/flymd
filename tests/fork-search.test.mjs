@@ -61,11 +61,14 @@ function loadIndexedSearch(forkApi, spies = {}) {
   const androidUri = {
     isContentUri: (v) => /^content:\/\//i.test(String(v ?? '').trim()),
   }
+  // 首次建索引提示：这里只关心调用链路，提示本身在 index-notice.test.mjs 里测
+  const noopNotice = { beginIndexNotice: () => ({ progress() {}, done() {}, dispose() {}, isShown: () => false }) }
   const mod = loadCommonJs(transpile(readFileSync(p, 'utf8')), fileURLToPath(p), {
     require(id) {
       if (id === './forkApi') return forkApi
       if (id === './searchRank') return rank
       if (id === './pushedIndex') return pushed
+      if (id === './indexNotice') return noopNotice
       if (id === '../core/androidUri') return androidUri
       throw new Error(`unexpected require: ${id}`)
     },

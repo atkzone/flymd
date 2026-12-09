@@ -150,6 +150,11 @@ export type WarmOptions = {
    * 否则这里会直接返回上次的 ok 而不真的扫树，索引里的幽灵条目永远清不掉。
    */
   force?: boolean
+  /**
+   * 每推完一批报一次进度（done = 已推篇数, total = 本轮总篇数）。
+   * 只用于「首次建索引」的 UI 提示；抛错会被吞掉，绝不影响建索引。
+   */
+  onProgress?: (p: { done: number; total: number }) => void
 }
 
 /**
@@ -198,6 +203,12 @@ export function warmPushedIndex(root: string, opts: WarmOptions = {}): Promise<b
       }
 
       let ok = false
+      // 进度回调只喂 UI，抛错要吞掉：提示炸了不能让建索引跟着挂
+      const report = (done: number) => {
+        try {
+          opts.onProgress?.({ done, total: docs.length })
+        } catch {}
+      }
       for (let i = 0; i < docs.length; i += PUSH_CHUNK) {
         const batch = docs.slice(i, i + PUSH_CHUNK)
         const isLast = i + PUSH_CHUNK >= docs.length
@@ -205,6 +216,7 @@ export function warmPushedIndex(root: string, opts: WarmOptions = {}): Promise<b
         const full = isLast && complete && trustworthy
         const r = await forkPushDocs(root, batch, full)
         if (r) ok = true
+        report(i + batch.length)
       }
       settled.set(root, { at: Date.now(), ok })
       if (ok) {
