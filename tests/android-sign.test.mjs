@@ -337,7 +337,112 @@ test('make-release-keystore：生成后写出可直接用的 properties（正斜
   assert.match(sr.all, /身份: release/, '生成的 properties 没被 sign-apk.sh 认成正式配置')
 })
 
+// ── 版本目录选择：不能依赖 `sort -V` ───────────────────────────────────────
+
+const LATEST_DIR_SH = path.join(ROOT, 'scripts', 'android', 'latest-dir.sh')
+
+test('latest-dir：按点分数字比较（10.0.0 必须大于 9.0.0，纯字典序会判反）', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'flymd-latest-'))
+  for (const v of ['9.0.0', '10.0.0', '32.0.0', '32.1.0-rc1', '7.99.99']) {
+    mkdirSync(path.join(dir, v), { recursive: true })
+  }
+  const r = spawnSync('bash', [
+    '-c',
+    `. "${LATEST_DIR_SH}"; flymd_latest_dir "$1"/*`,
+    'bash',
+    dir,
+  ], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(path.basename(r.stdout.trim()), '32.1.0-rc1', `选到了 ${r.stdout.trim()}，应为 32.1.0-rc1`)
+})
+
+test('PATH 里有 Windows 版 sort.exe（不认 -V）时，签名脚本仍能找到 apksigner', () => {
+  // 真实踩过的坑：System32/sort.exe 对 `-V` 报错、退出码 0、输出为空 ⇒
+  // `sort -V | tail -1` 得空串 ⇒ 报「找不到 apksigner」，换个 shell 又正常。
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'flymd-badsort-'))
+  const sdk = path.join(dir, 'sdk')
+  const log = path.join(dir, 'which.log')
+  writeFileSync(log, '')
+
+  // 两个版本的 build-tools，各自会把自己的版本号写进日志
+  for (const v of ['9.0.0', '36.0.0']) {
+    const bt = path.join(sdk, 'build-tools', v)
+    mkdirSync(bt, { recursive: true })
+    const p = path.join(bt, 'apksigner')
+    writeFileSync(p, `#!/usr/bin/env bash
+set -euo pipefail
+echo "picked ${v}" >> "${log.replace(/\\/g, '/')}"
+cmd="\${1:-}"; out=""; prev=""
+for a in "\$@"; do if [ "\$prev" = "--out" ]; then out="\$a"; fi; prev="\$a"; done
+case "\$cmd" in
+  sign) cp "\${@: -1}" "\$out" ;;
+  verify) echo "Signer #1 certificate DN: CN=fake-signer" ;;
+esac
+`)
+    chmodSync(p, 0o755)
+  }
+
+  // 假的 Windows sort.exe：任何参数都退出 0、不输出
+  const badbin = path.join(dir, 'badbin')
+  mkdirSync(badbin)
+  const badSort = path.join(badbin, 'sort')
+  writeFileSync(badSort, '#!/usr/bin/env bash\nexit 0\n')
+  chmodSync(badSort, 0o755)
+
+  const outDir = path.join(dir, 'out')
+  mkdirSync(outDir)
+  const apk = path.join(dir, 'app-universal-release-unsigned.apk')
+  writeFileSync(apk, 'unsigned')
+
+  const env = { ...process.env }
+  for (const k of ['FLYMD_KEYSTORE', 'FLYMD_STOREPASS', 'FLYMD_KEYPASS', 'FLYMD_KEYTOOL', 'ANDROID_TARGETS']) delete env[k]
+  Object.assign(env, {
+    PATH: `${badbin}${path.delimiter}${env.PATH || ''}`,
+    ANDROID_HOME: sdk,
+    FLYMD_OUT_DIR: outDir,
+    FLYMD_SIGN_PROPS: path.join(dir, 'nope.properties'),
+    FLYMD_DEBUG_KEYSTORE: path.join(dir, 'keys', 'debug.jks'),
+    FLYMD_KEYTOOL: path.join(dir, 'keytool'),
+  })
+  writeFileSync(path.join(dir, 'keytool'), '#!/usr/bin/env bash\nexit 0\n')
+  chmodSync(path.join(dir, 'keytool'), 0o755)
+
+  const r = spawnSync('bash', [SIGN, apk], { env, encoding: 'utf8' })
+  assert.equal(r.status, 0, `签名脚本失败（大概率是没找到 apksigner）：\n${r.stdout}${r.stderr}`)
+  assert.match(readFileSync(log, 'utf8'), /picked 36\.0\.0/, '没有选到最高版本的 build-tools')
+  assert.ok(readdirSync(outDir).length === 1, '没产出签名包')
+})
+
+test('pick-tool：.bat/.exe 没有执行位也算能跑（真实 apksigner.bat 是 -rw-r--r--）', () => {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'flymd-picktool-'))
+  const bat = path.join(dir, 'apksigner.bat')
+  const exe = path.join(dir, 'ninja.exe')
+  const plain = path.join(dir, 'tool')
+  const misexe = path.join(dir, 'tool.exe')
+  for (const p of [bat, exe, plain, misexe]) writeFileSync(p, 'x')
+
+  // 前提自证：`.bat` 在这个环境里**确实没有** POSIX 执行位（.exe 通常有，所以不拿它当前提）。
+  // 若哪天 .bat 也有了执行位，这条用例就变成"永远绿"的假门禁 —— 必须先证明前提成立。
+  const xOf = (p) => spawnSync('bash', ['-c', '[ -x "$1" ] && echo yes || echo no', 'bash', p], { encoding: 'utf8' }).stdout.trim()
+  assert.equal(xOf(bat), 'no', '前提不成立：.bat 有执行位，本用例咬不住真实现')
+
+  const PICK = path.join(ROOT, 'scripts', 'android', 'pick-tool.sh')
+  const run = (args) => spawnSync('bash', ['-c', `. "$1"; shift; pick_tool "$@"`, 'bash', PICK, ...args], { encoding: 'utf8' })
+
+  // 1) 无后缀且无执行位 ⇒ 不算可跑（别把随便一个文件当命令）
+  assert.notEqual(run(['', plain]).status, 0, '无执行位、无 Windows 后缀的文件被当成了命令')
+
+  // 2) 候选里有 .bat ⇒ 选中它（旧实现在这里判假，直接报「找不到 apksigner」）
+  const r = run(['', plain, bat])
+  assert.equal(r.status, 0, r.stderr)
+  assert.equal(r.stdout.trim(), bat)
+
+  // 3) 显式覆盖也走同一判定
+  assert.equal(run([misexe]).stdout.trim(), misexe)
+})
+
 // ── 源码守卫：接线不能被后来的改动悄悄摘掉 ─────────────────────────────────
+
 
 test('android-build.sh 出包后仍会签名，且在签名失败时整体失败', () => {
   const src = readFileSync(path.join(ROOT, 'scripts', 'android-build.sh'), 'utf8')

@@ -44,21 +44,17 @@ to_win() { cygpath -m "$1" 2>/dev/null || printf '%s' "$1"; }
 # 找可执行文件：先看显式覆盖，再按候选顺序取第一个存在的。
 # 不写死 `apksigner.bat` —— Linux/macOS/CI 上没有 .bat，写死就没法在那边跑；
 # 同时让单测能把 FLYMD_APKSIGNER 指到假的可执行脚本上。
-pick_tool() {
-  local override="${1:-}"
-  shift
-  if [ -n "$override" ] && [ -x "$override" ]; then printf '%s' "$override"; return 0; fi
-  local c
-  for c in "$@"; do
-    [ -n "$c" ] || continue
-    if [ -x "$c" ]; then printf '%s' "$c"; return 0; fi
-  done
-  return 1
-}
+# `-x` 对 Windows 原生 .bat 判假的问题见 pick-tool.sh 顶部注释。
+# shellcheck source=pick-tool.sh
+. "$(dirname "${BASH_SOURCE[0]}")/pick-tool.sh"
 
-# `|| true`：没有 build-tools 时 ls 返回非 0，`set -o pipefail` 会让整条命令替换失败，
-# 而它出现在赋值里 ⇒ set -e 直接退出，用户看到的是「毫无输出的退出码 1」。
-BT_DIR="$(ls -d "$ANDROID_HOME"/build-tools/* 2>/dev/null | sort -V | tail -1 || true)"
+# 取 SDK 里版本最大的 build-tools。
+# 不用 `ls -d ... | sort -V | tail -1`：PATH 里若有 Windows 自带的 sort.exe（System32
+# 优先于 Git 的 coreutils），它不认识 -V，报错但退出码 0、输出空 ⇒ BT_DIR 为空 ⇒
+# 报「找不到 apksigner」，看起来像 SDK 没装。详见 latest-dir.sh 顶部注释。
+# shellcheck source=latest-dir.sh
+. "$(dirname "${BASH_SOURCE[0]}")/latest-dir.sh"
+BT_DIR="$(flymd_latest_dir "$ANDROID_HOME"/build-tools/*)"
 APKSIGNER="$(pick_tool "${FLYMD_APKSIGNER:-}" \
   "${BT_DIR:-/nonexistent}/apksigner" \
   "${BT_DIR:-/nonexistent}/apksigner.bat" \
@@ -192,11 +188,23 @@ BASE="$(basename "${APK%-unsigned.apk}")"          # app-universal-release
 SHORT="$(echo "$BASE" | sed -E 's/^app-//; s/-release$//')"  # universal
 # tauri 不管 -t 传了什么都把产物叫 universal；用 ANDROID_TARGETS 把真实 ABI 标进文件名，
 # 免得装机时分不清这包是 arm64 还是全 ABI。
-case "${ANDROID_TARGETS:-}" in
-  aarch64) SHORT="arm64" ;;
-  armv7) SHORT="armv7" ;;
-  x86_64) SHORT="x86_64" ;;
-  i686) SHORT="x86" ;;
+# 三种情况要分清（写错就等于是把「只支持 arm64」的包当成全机型包发出去）：
+#   未设 ANDROID_TARGETS ⇒ tauri 全量 ABI ⇒ universal
+#   一个 target           ⇒ 那个 ABI（arm64 / armv7 / x86_64 / x86）
+#   多个 target           ⇒ multi（绝不挑其中一个冒充全包）
+ABI_TARGETS=(${ANDROID_TARGETS:-})
+case "${#ABI_TARGETS[@]}" in
+  0) SHORT="universal" ;;
+  1)
+    case "${ABI_TARGETS[0]}" in
+      aarch64) SHORT="arm64" ;;
+      armv7) SHORT="armv7" ;;
+      x86_64) SHORT="x86_64" ;;
+      i686) SHORT="x86" ;;
+      *) SHORT="${ABI_TARGETS[0]}" ;;
+    esac
+    ;;
+  *) SHORT="multi" ;;
 esac
 OUT="$OUT_DIR/flymd-${VERSION}-android-${SHORT}-${SUFFIX}.apk"
 

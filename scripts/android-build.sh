@@ -3,11 +3,15 @@
 #
 # 解决三件本机必踩的事，避免每次都手敲：
 #   1. NDK / JDK 路径与 ANDROID_PLATFORM 要和 gen/android 的 minSdk 对齐；
-#   2. aws-lc-sys 不传 ANDROID_ABI → 走 scripts/android/aarch64-toolchain.cmake 兜底；
+#   2. aws-lc-sys 不传 ANDROID_ABI → 走 scripts/android/android-toolchain.cmake 兜底
+#      （该文件按 cargo 的 TARGET 变量逐架构决定 ABI，所以同一个文件能服务多 ABI）；
 #   3. tauri 的 beforeBuildCommand 是 `vite build`，PATH 里必须有 node_modules/.bin。
 #
 # 用法：bash scripts/android-build.sh [额外 tauri 参数]
-#   ANDROID_TARGETS="aarch64" bash scripts/android-build.sh   # 只出 arm64（快 4 倍，日常够用）
+#   ANDROID_TARGETS="aarch64"                bash scripts/android-build.sh  # 只出 arm64（最快）
+#   ANDROID_TARGETS="aarch64 armv7"          bash scripts/android-build.sh  # 老机型也覆盖
+#   ANDROID_TARGETS="aarch64 armv7 x86_64"   bash scripts/android-build.sh  # + 模拟器
+#   不设 ANDROID_TARGETS ⇒ tauri 默认全量 4 个 ABI（最慢，首次要重编 aws-lc）
 set -euo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
@@ -26,7 +30,14 @@ to_msys() { cygpath -u "$1" 2>/dev/null || printf '%s' "$1"; }
 ANDROID_HOME_MSYS="$(to_msys "$ANDROID_HOME")"
 JDK_HOME_MSYS="$(to_msys "$JDK_HOME")"
 # 取 NDK 目录下版本号最大的一个
-NDK_DIR="$(ls -d "$ANDROID_HOME"/ndk/* 2>/dev/null | sort -V | tail -1)"
+# 取 NDK 目录下版本号最大的一个。
+# 不用 `sort -V`：PATH 里 Windows 自带的 sort.exe 不认识这个开关（报错、退出码 0、
+# 输出空）⇒ NDK_DIR 为空 ⇒ 构建在「NDK 不存在」上莫名失败。见 latest-dir.sh。
+# shellcheck source=android/latest-dir.sh
+. "$REPO_ROOT/scripts/android/latest-dir.sh"
+# shellcheck source=android/pick-tool.sh
+. "$REPO_ROOT/scripts/android/pick-tool.sh"
+NDK_DIR="$(flymd_latest_dir "$ANDROID_HOME"/ndk/*)"
 CMAKE_BIN_DIR="/c/Users/Arthurs/.workbuddy/binaries/python/envs/tools/Scripts"
 
 export JAVA_HOME="$JDK_HOME"
@@ -36,7 +47,7 @@ export ANDROID_NDK_HOME="$NDK_DIR"
 export ANDROID_PLATFORM="${ANDROID_PLATFORM:-android-24}"
 # 必须用 Windows 路径（D:/...）传给 CMake；MSYS 的 /d/... 形式 CMake 读不到，
 # 表现是工具链文件被静默忽略、ABI 回落到 armeabi-v7a。
-TC_FILE="$REPO_ROOT/scripts/android/aarch64-toolchain.cmake"
+TC_FILE="$REPO_ROOT/scripts/android/android-toolchain.cmake"
 if command -v cygpath >/dev/null 2>&1; then
   TC_FILE="$(cygpath -m "$TC_FILE")"
 fi
@@ -55,8 +66,11 @@ echo "[android-build] CARGO_TARGET_DIR=$CARGO_TARGET_DIR"
 # （会在 project() 里去问 MSBuild 要 VCTargetsPath）。必须钉死 Ninja，
 # 并把 SDK 自带的 ninja.exe 放进 PATH。
 export CMAKE_GENERATOR="Ninja"
-NINJA_BIN="$ANDROID_HOME_MSYS/cmake/3.22.1/bin"
-[ -x "$NINJA_BIN/ninja.exe" ] || echo "[android-build] 警告：$NINJA_BIN/ninja.exe 不存在，Ninja 生成器会失败" >&2
+# 用 SDK 里**最新** cmake 自带的 ninja（写死 3.22.1 的话 SDK 一升级就失效），
+# 并用 is_runnable 判存在：Windows 原生 exe 在 MSYS 里未必有执行位。
+CMAKE_SDK_DIR="$(flymd_latest_dir "$ANDROID_HOME_MSYS/cmake"/*)"
+NINJA_BIN="${CMAKE_SDK_DIR:-$ANDROID_HOME_MSYS/cmake/3.22.1}/bin"
+is_runnable "$NINJA_BIN/ninja.exe" || echo "[android-build] 警告：$NINJA_BIN/ninja.exe 不存在，Ninja 生成器会失败" >&2
 export PATH="$NINJA_BIN:$REPO_ROOT/node_modules/.bin:$CMAKE_BIN_DIR:$JDK_HOME_MSYS/bin:$PATH"
 echo "[android-build] NDK=$ANDROID_NDK"
 echo "[android-build] PLATFORM=$ANDROID_PLATFORM"
@@ -94,6 +108,8 @@ purge_stale_cmake() {
 }
 purge_stale_cmake aarch64-linux-android
 purge_stale_cmake armv7-linux-androideabi
+purge_stale_cmake i686-linux-android
+purge_stale_cmake x86_64-linux-android
 
 # SAF 插件源码（gen/ 被 gitignore，真源码在 src-tauri/mobile/android/）
 bash "$REPO_ROOT/scripts/android/install-saf-plugin.sh"
@@ -113,7 +129,17 @@ fi
 if [ "${FLYMD_CLEAN:-0}" = "1" ]; then
   rm -rf "$REPO_ROOT/src-tauri/gen/android/app/build" "$REPO_ROOT/src-tauri/gen/android/build" 2>/dev/null || true
 fi
-npx tauri android build --apk true ${ANDROID_TARGETS:+-t $ANDROID_TARGETS} "$@"
+# ANDROID_TARGETS 可能是空格分隔的多个值（`aarch64 armv7`）。不加引号靠 word splitting
+# 恰好也能跑，但空值/重复空格会让 `-t ""` 直接变成 "unknown target"；显式切数组更稳，
+# 并且先打印实际会构建哪些 ABI —— 多 ABI 出包慢，用户得知道自己在等什么。
+TARGETS=(${ANDROID_TARGETS:-})
+if [ "${#TARGETS[@]}" -gt 0 ]; then
+  echo "[android-build] targets=${TARGETS[*]}"
+  npx tauri android build --apk true -t "${TARGETS[@]}" "$@"
+else
+  echo "[android-build] targets=all（未设 ANDROID_TARGETS ⇒ tauri 默认全量 ABI，最慢）"
+  npx tauri android build --apk true "$@"
+fi
 
 # 出的是 *-unsigned.apk，未签名包真机装不上；出包即签（FLYMD_SIGN=0 可跳过）
 if [ "${FLYMD_SIGN:-1}" = "1" ]; then
