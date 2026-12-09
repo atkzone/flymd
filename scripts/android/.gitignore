@@ -1,0 +1,8 @@
+# 签名材料（本目录是 make-release-keystore.sh 的默认落点）
+#
+# 为什么单独放一份：仓库根的 .gitignore **上游从来没提交过**（`git ls-tree <baseline>` 里
+# 没有这个文件，它在本机是未跟踪状态）。把规则写在根 .gitignore 里只保护本机 ——
+# 别人克隆下来、或者在 CI 里跑，一条都不会生效。所以签名相关的规则必须跟着被跟踪的文件走。
+release-keystore.properties
+*.jks
+*.keystore

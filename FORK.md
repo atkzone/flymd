@@ -288,6 +288,41 @@ HTTP 仍走 `plugin-http`（动态 import 优先，裸 `fetch` 只作兜底）�
 **失败面**：解析失败一律「没有正文」，不能抛错 —— 一条坏 PDF 不能让整次同步 / 整批推送失败，
 也不能传空串（`body=''` 会把已有全文索引清空，后端 `body=None` 才是「保留原正文」）。
 
+### Android 签名：两种身份，两个名字
+
+签名错了的后果不是「装不上」——debug 包装得好好的，只是**别人装不上**、**上不了架**、
+**升级时会因签名不匹配被系统拒绝**。所以不能靠人记，一律由产物名承担：
+
+| 身份 | 产物名 | 凭据 | 用途 |
+|---|---|---|---|
+| release | `flymd-<版号>-android-<abi>-signed.apk` | `scripts/android/release-keystore.properties` 或 `FLYMD_KEYSTORE` 等环境变量 | 分发 / 上架 |
+| debug | `flymd-<版号>-android-<abi>-debug-signed.apk` | `~/.flymd-keys/flymd-debug.jks`（首次自动生成） | 本机自测 |
+
+**正式配置不完整就报错，绝不静默降级。** 判据：缺 `storeFile` / keystore 文件不存在 /
+`storePassword` 为空或还是占位 `android` / 指向 debug keystore —— 命中任一条直接 `exit 1`，
+一个包都不出。静默降级的唯一后果是「以为签了正式包」，那是发不出去才发现的事。
+
+首次配正式签名：
+
+```bash
+bash scripts/android/make-release-keystore.sh      # 交互输入密码；拒绝覆盖已有 keystore
+bash scripts/android/sign-apk.sh --whoami          # 确认下次出包会用哪种身份
+```
+
+`make-release-keystore.sh` 的几条硬约束：keystore 默认落 `~/.flymd-keys/`（不在仓库里，
+避免被误提交）；已存在则拒绝覆盖（覆盖 = 已发布版本的升级链断掉，用户只能卸载重装）；
+密码 ≥8 位且不许是 `android`；RSA 4096 + 10000 天（Google Play 要求证书在 2033 之后仍有效）；
+生成后**回读一次**再写 properties（生成成功但密码读不出来是真实存在的失败模式）。
+
+properties 用 `key=value` 白名单解析，**不用 `source`**：那等于执行文件里的任意 shell 代码，
+而且 `source` 处理不了 CRLF —— Windows 记事本存出来的行尾带 `\r`，密码会多一个字符，
+`keytool` 只报「password was incorrect」，完全看不出是换行符的问题。
+
+签名材料的忽略规则在 `scripts/android/.gitignore`（**被跟踪**）：仓库根的 `.gitignore`
+上游从没提交过，规则写在那儿只保护本机，克隆下来一条都不生效。
+
+临时只想出个自测包、又不想动配置文件：`FLYMD_KEYSTORE=- bash scripts/android-build.sh`。
+
 ## 5. 已知限制
 
 1. **首次建索引**：4000 文件约 1.8s（release，桌面）。启动时会预热；索引为空时会弹进度提示
@@ -300,7 +335,8 @@ HTTP 仍走 `plugin-http`（动态 import 优先，裸 `fetch` 只作兜底）�
 3. **Android**：APK 已能出（arm64），SAF 已真实实现（目录选择 / 列目录 / 文本+二进制读写 / 建删改名 / 持久化授权）。
    仍未做：
    - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；
-   - 签名走 `scripts/android/sign-apk.sh`（本机 debug keystore），正式发布需换自己的 release keystore；
+   - 签名已支持正式 keystore（见下节），但**还没在店里真正发布过**：占位证书、包名、
+     隐私政策这些上线材料都不在本轮范围；
    - 文件监听在 Android 上是 30s 轮询（非实时，且只在 App 前台跑）；
    - WebDAV 同步已能在 SAF 库上跑（fs 调用走桥），但**未在真机验证**过冲突/删除语义；
 4. **索引清理**：幽灵条目清理、过期 db 清理、手动「重建 / 清空 / 清理过期库」入口都已做
