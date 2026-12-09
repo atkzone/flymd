@@ -48,6 +48,10 @@ declare -A BUDGET=(
   # platform.ts：上游这份文件本身就是「Android 走 SAF」的空壳（android_* invoke 桩），
   # 我们的改动就是把它填实：选择器/读写/持久化授权全部改成真实 SAF 调用。
   ["src/platform.ts"]=70
+  # mobile.ts：上游的移动端壳层（FAB / 抽屉 / 键盘适配）。返回键接管必须登记在
+  # 「FAB 菜单开没开」这个状态所在文件里（状态是这里的局部变量，外部拿不到），
+  # 全部逻辑仍在 src/fork/mobileBack.ts，这里只多一个 registerBackHandler 调用。
+  ["src/mobile.ts"]=12
   # tauri.conf.json：原本 0（不含任何 fork 逻辑）。1.4.6 起给成 4 是因为**发版必改版本号**，
   # 每次发布就是 2 行（version 字段）。除此之外不许再往里加 fork 配置 —— 有配置需求请走
   # scripts/ 里的构建期注入或 fork 自有文件。

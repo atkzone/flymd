@@ -6,6 +6,7 @@
 */
 
 import { isMobile } from './platform'
+import { registerBackHandler } from './fork/mobileBack'
 
 // 初始化移动端 UI
 export function initMobileUI(): void {
@@ -89,6 +90,15 @@ function createFAB(): void {
       fabMenu.classList.remove('open')
     }
   })
+
+  // Android 返回键：FAB 菜单开着就先关它（优先级高于文件库抽屉）
+  registerBackHandler('fab-menu', () => {
+    if (!isOpen) return false
+    isOpen = false
+    fabMain.classList.remove('open')
+    fabMenu.classList.remove('open')
+    return true
+  }, 30)
 }
 
 // 触发 FAB 操作（通过自定义事件通知 main.ts）

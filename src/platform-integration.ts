@@ -7,6 +7,7 @@ import { isMobile, getPlatform, openFileDialog, saveFileDialog, readFile, writeF
 import { initMobileUI, openDrawer } from './mobile'
 import { initAndroidLibraryEntry } from './fork/androidLibrary'
 import { initIndexAutoSync } from './fork/indexAutoSync'
+import { installAndroidBack } from './fork/mobileBack'
 
 // 全局状态：当前打开的文件引用
 let currentFileRef: FileRef | null = null
@@ -17,6 +18,8 @@ export async function initPlatformIntegration(): Promise<void> {
   if (isMobile()) {
     initMobileUI()
     setupFABListeners()
+    // Android 返回键接管（软键盘 → 关层 → WebView 历史 → 退出）
+    installAndroidBack()
     initAndroidLibraryEntry()
     initIndexAutoSync()
     console.log('[Platform] Mobile UI initialized')

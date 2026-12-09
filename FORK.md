@@ -85,10 +85,11 @@ src-tauri/crates/flymd-core/     # 纯 Rust（无 tauri 依赖，可独立单测
   tests/index.rs                 #   16 条集成测试 + 4000 文件基准
 src-tauri/src/fork/api.rs        # 单入口命令 fork_api(method, payload)
 src-tauri/src/fork/mobile.rs     # 单入口命令 android_fs(method, payload) + Kotlin 插件注册
-src-tauri/mobile/android/…       #   SafPlugin.kt 真源码（gen/ 被 gitignore，构建前同步）
-src/fork/{searchRank,forkApi,indexedSearch,androidLibrary}.ts
+src-tauri/mobile/android/…       #   SafPlugin.kt + MainActivity.kt 真源码（gen/ 被 gitignore，构建前同步）
+src/fork/{searchRank,forkApi,indexedSearch,androidLibrary,mobileBack}.ts
 src/core/{androidUri,bridgeCore,fsBridge,base64}.ts   # content:// 透明桥 + 二进制 base64 通道
 tests/android-saf.test.mjs       #   22 条前端断言（虚拟路径 + 桥行为 + 二进制保真）
+tests/android-shell.test.mjs     #   10 条（状态栏 insets 源码守卫 + 返回键层栈行为）
 scripts/android-build.sh          # Android 一键构建
 scripts/win-build.sh              # Windows 出包（ASCII target + 按完整版号命名）
 scripts/version.sh                # 版本号：<基线>.Modify<YYMMDD><NN>（get/next/base/sync）
@@ -113,6 +114,24 @@ scripts/check-conflict-budget.sh  # 冲突预算门禁
 | `createFile` / `mkdir` | `{parentUri, name, mime?}` | `{uri, name}` |
 | `rename` / `remove` | `{uri, newName}` / `{uri}` | `{uri, name}` / `{}` |
 | `persistPermission` | `{uri}` | `{}` |
+
+### Android 外壳（系统栏安全区 + 返回键）
+
+`MainActivity.kt`（真源码在 `src-tauri/mobile/android/`，由 `install-saf-plugin.sh` 同步进 gen）做两件事：
+
+1. **系统栏安全区**：targetSdk 36 起 Android 强制 edge-to-edge，窗口不再自动让出系统栏，
+   Tauri 模板只调了 `enableEdgeToEdge()`，于是 WebView 铺到状态栏下面、顶部工具栏被压住。
+   这里给 WebView 宿主 `android.R.id.content` 设 `setOnApplyWindowInsetsListener`，
+   padding 取 `systemBars() | displayCutout()` 的四边 —— 界面整体下移到系统栏与刘海下方，
+   底部也避开了手势条；`onWindowFocusChanged` 再补一次请求（部分 OEM 首帧 insets 全 0）。
+2. **返回键语义**：`TauriActivity` 把 `handleBackNavigation` 定为 false，返回键原本**直接退出 App**
+   （抽屉开着也一样）。改用 `OnBackPressedDispatcher`：
+   软键盘可见 → 只收键盘；否则调 `window.__flymdAndroidBack()` 问前端有没有层要关
+   （`src/fork/mobileBack.ts` 的层栈，FAB 菜单 30 > 文件库抽屉 20）；
+   前端没消费 → `canGoBack()` 就回退历史 → 否则 `finish()`。
+
+层栈**不用** `history.pushState/popstate`：WebView 历史与「当前开了哪些层」是两套状态，
+层被按钮关掉后会留下幽灵历史条目，返回键就得按两次才退出。
 
 ### Android 库路径模型（为什么不直接把 SAF URI 丢给上游代码）
 
