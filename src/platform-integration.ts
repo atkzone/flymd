@@ -7,6 +7,7 @@ import { isMobile, getPlatform, openFileDialog, saveFileDialog, readFile, writeF
 import { initMobileUI, openDrawer } from './mobile'
 import { initAndroidLibraryEntry } from './fork/androidLibrary'
 import { initIndexAutoSync } from './fork/indexAutoSync'
+import { initLibraryPoller } from './fork/libraryPoll'
 import { installAndroidBack } from './fork/mobileBack'
 
 // 全局状态：当前打开的文件引用
@@ -22,6 +23,8 @@ export async function initPlatformIntegration(): Promise<void> {
     installAndroidBack()
     initAndroidLibraryEntry()
     initIndexAutoSync()
+    // SAF 没有 inotify：前台每 30s 比一次 (size, mtime)，捡外部 App 的改动
+    initLibraryPoller()
     console.log('[Platform] Mobile UI initialized')
   }
 

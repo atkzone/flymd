@@ -113,6 +113,11 @@ const RETRY_MS = 5 * 60 * 1000
 export type WarmOptions = {
   /** 覆盖快照上限（默认 MAX_DOCS）；被截断时不会发 full 快照 */
   maxDocs?: number
+  /**
+   * 跳过 5 分钟的成败缓存。轮询发现文件被外部删除时必须重建 ——
+   * 否则这里会直接返回上次的 ok 而不真的扫树，索引里的幽灵条目永远清不掉。
+   */
+  force?: boolean
 }
 
 /**
@@ -121,9 +126,11 @@ export type WarmOptions = {
  */
 export function warmPushedIndex(root: string, opts: WarmOptions = {}): Promise<boolean> {
   if (!root) return Promise.resolve(false)
-  const done = settled.get(root)
-  if (done && (done.ok || Date.now() - done.at < RETRY_MS)) {
-    return Promise.resolve(done.ok)
+  if (!opts.force) {
+    const done = settled.get(root)
+    if (done && (done.ok || Date.now() - done.at < RETRY_MS)) {
+      return Promise.resolve(done.ok)
+    }
   }
   const running = inFlight.get(root)
   if (running) return running

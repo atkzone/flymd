@@ -52,6 +52,9 @@ declare -A BUDGET=(
   # 「FAB 菜单开没开」这个状态所在文件里（状态是这里的局部变量，外部拿不到），
   # 全部逻辑仍在 src/fork/mobileBack.ts，这里只多一个 registerBackHandler 调用。
   ["src/mobile.ts"]=12
+  # platform-integration.ts：移动端启动路径唯一的挂载点（isMobile 分支）。
+  # 每接一个 fork 模块必然 +2 行（import + 调用），改动量随模块数线性增长，故给 12。
+  ["src/platform-integration.ts"]=12
   # tauri.conf.json：原本 0（不含任何 fork 逻辑）。1.4.6 起给成 4 是因为**发版必改版本号**，
   # 每次发布就是 2 行（version 字段）。除此之外不许再往里加 fork 配置 —— 有配置需求请走
   # scripts/ 里的构建期注入或 fork 自有文件。
