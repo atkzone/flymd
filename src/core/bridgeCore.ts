@@ -51,17 +51,27 @@ export type SafCaller = (method: string, payload?: Record<string, unknown>) => P
 /** 桌面端实现（生产实现直接转发 @tauri-apps/plugin-fs） */
 export type DesktopFs = {
   readDir: (path: string, opts?: unknown) => Promise<any[]>
-  stat: (path: string) => Promise<any>
-  exists: (path: string) => Promise<boolean>
+  stat: (path: string, opts?: unknown) => Promise<any>
+  exists: (path: string, opts?: unknown) => Promise<boolean>
   mkdir: (path: string, opts?: unknown) => Promise<void>
   rename: (src: string, dst: string) => Promise<void>
   remove: (path: string, opts?: unknown) => Promise<void>
-  readTextFile: (path: string) => Promise<string>
+  readTextFile: (path: string, opts?: unknown) => Promise<string>
   writeTextFile: (path: string, content: string, opts?: unknown) => Promise<void>
-  readFile: (path: string) => Promise<Uint8Array>
+  readFile: (path: string, opts?: unknown) => Promise<Uint8Array>
   writeFile: (path: string, data: Uint8Array, opts?: unknown) => Promise<void>
   copyFile: (src: string, dst: string, opts?: unknown) => Promise<void>
 }
+
+/**
+ * 目录列举选项。
+ *
+ * `fresh`：跳过 SAF 的目录缓存、重新问一次 Kotlin。
+ * 目录缓存是为了 fileTree / 侧栏这类**反复渲染同一目录**的场景，命中就 O(1)；
+ * 但「这目录里到底有什么」需要真实答案的场合（全库扫描、外部改动轮询、同步前比对），
+ * 吃缓存等于永远看同一份旧快照 —— 别的 App 刚加的文件扫不到，删掉的还在。
+ */
+export type ReadDirOptions = { recursive?: boolean; fresh?: boolean }
 
 // 文本编解码交给 TextEncoder/TextDecoder 是桥外的事：这里只按 SAF 方法名分流，
 // 二进制走 base64（见 ./base64.ts），不做「字节 → 文本」的失真转换。
@@ -157,7 +167,9 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
 
   // ==================== SAF 实现 ====================
 
-  async function readDirSaf(p: unknown): Promise<DirEntryLike[]> {
+  async function readDirSaf(p: unknown, opts?: ReadDirOptions): Promise<DirEntryLike[]> {
+    // fresh：先丢缓存再列 —— 缓存是给「反复渲染同一目录」用的，扫描类场景必须拿真值
+    if (opts?.fresh) invalidate(normalizeVirtualPath(p))
     const entries = await listSaf(p)
     return entries.map((e) => ({
       name: e.name,
@@ -302,16 +314,16 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
     /** 虚拟路径解析成真实 URI（排障用，找不到返回 null） */
     resolveUriOrNull,
 
-    async readDir(path: string, opts?: unknown): Promise<DirEntryLike[]> {
-      return safPath(path) ? readDirSaf(path) : ((await deps.desktop.readDir(path, opts)) as any)
+    async readDir(path: string, opts?: ReadDirOptions): Promise<DirEntryLike[]> {
+      return safPath(path) ? readDirSaf(path, opts) : ((await deps.desktop.readDir(path, opts)) as any)
     },
 
-    async stat(path: string): Promise<FileInfoLike> {
-      return safPath(path) ? statSaf(path) : ((await deps.desktop.stat(path)) as any)
+    async stat(path: string, opts?: unknown): Promise<FileInfoLike> {
+      return safPath(path) ? statSaf(path) : ((await deps.desktop.stat(path, opts)) as any)
     },
 
-    async exists(path: string): Promise<boolean> {
-      return safPath(path) ? existsSaf(path) : deps.desktop.exists(path)
+    async exists(path: string, opts?: unknown): Promise<boolean> {
+      return safPath(path) ? existsSaf(path) : deps.desktop.exists(path, opts)
     },
 
     async mkdir(path: string, opts?: unknown): Promise<void> {
@@ -329,8 +341,8 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
       return deps.desktop.remove(path, opts)
     },
 
-    async readTextFile(path: string): Promise<string> {
-      return safPath(path) ? readTextFileSaf(path) : deps.desktop.readTextFile(path)
+    async readTextFile(path: string, opts?: unknown): Promise<string> {
+      return safPath(path) ? readTextFileSaf(path) : deps.desktop.readTextFile(path, opts)
     },
 
     async writeTextFile(path: string, content: string, opts?: unknown): Promise<void> {
@@ -338,8 +350,8 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
       return deps.desktop.writeTextFile(path, content, opts)
     },
 
-    async readFile(path: string): Promise<Uint8Array> {
-      return safPath(path) ? readFileSaf(path) : deps.desktop.readFile(path)
+    async readFile(path: string, opts?: unknown): Promise<Uint8Array> {
+      return safPath(path) ? readFileSaf(path) : deps.desktop.readFile(path, opts)
     },
 
     async writeFile(path: string, data: Uint8Array, opts?: unknown): Promise<void> {

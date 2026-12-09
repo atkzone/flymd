@@ -54,7 +54,7 @@ bash scripts/version.sh sync    # 只同步基线，不递增（构建脚本前�
 bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 ```
 
-当前上游文件改动（合计 234 行，门禁 `PASS`，2026-12-09 实测）：
+当前上游文件改动（合计 291 行，门禁 `PASS`，2026-12-09 实测）：
 
 | 文件 | 改动 | 预算 | 内容 |
 |---|---|---|---|
@@ -64,11 +64,12 @@ bash scripts/check-conflict-budget.sh      # 超预算 → exit 1
 | `src/platform.ts` | 57 行 | 70 | 上游这份文件本身就是「Android 走 SAF」的空壳，这里把它填实 |
 | `src/ui/quickSearch.ts` | 31 行 | 40 | `show()` 读索引清单；`runFulltextFast` 先查索引 |
 | `src/fileTree.ts` | 3 行 | 8 | fs 导入切桥 |
-| `src/core/libraryFs.ts` | 2 行 | 4 | fs 导入切桥（逻辑未改） |
 | `src/core/fsSafe.ts` | 2 行 | 8 | fs 导入切桥 |
 | `src/platform-integration.ts` | 10 行 | 12 | 移动端启动的唯一挂载点：库入口 + 索引自动同步 + 外部改动轮询（每接一个 fork 模块 +2 行） |
 | `src/mobile.ts` | 10 行 | 12 | FAB 菜单开关状态是局部变量，返回键只能在这里登记（逻辑仍在 `mobileBack`） |
 | `tests/library-regressions.test.mjs` | 5 行 | 8 | 回归断言追加 |
+| `src/core/libraryFs.ts` | 16 行 | 20 | `listAllFiles` 加 `fresh` 透传（否则轮询/预热读旧缓存） |
+| `src/extensions/webdavSync.ts` | 43 行 | 50 | 7 个 fs 函数换桥 + 3 处 baseDir 改绝对路径 + 2 处扫描 `fresh` |
 | `src-tauri/build.rs` | 13 行 | 16 | 从 `VERSION` 注入 `FLYMD_FULL_VERSION`（完整版号带后缀，Cargo 里放不了） |
 | `vite.config.ts` | 16 行 | 22 | 同一个完整版号注入前端（`__FLYMD_FULL_VERSION__`） |
 | `src/core/appInfo.ts` | 10 行 | 12 | 版本常量优先取注入值 |
@@ -93,6 +94,7 @@ src/core/{androidUri,bridgeCore,fsBridge,base64}.ts   # content:// 透明桥 + �
 tests/android-saf.test.mjs       #   22 条前端断言（虚拟路径 + 桥行为 + 二进制保真）
 tests/android-shell.test.mjs     #   19 条（insets 源码守卫 + 返回键层栈 + 弹层清单）
 tests/library-poll.test.mjs      #   15 条（外部改动轮询：换库/宽限/删除重建/读失败保基线）
+tests/webdav-mobile.test.mjs     #   13 条（fresh 绕缓存 + opts 透传 + WebDAV 接桥形状）
 scripts/android-build.sh          # Android 一键构建
 scripts/win-build.sh              # Windows 出包（ASCII target + 按完整版号命名）
 scripts/version.sh                # 版本号：<基线>.Modify<YYMMDD><NN>（get/next/base/sync）
@@ -199,6 +201,20 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 - **降级契约**：前端任何失败（旧版本无命令 / 非本地路径 / 索引损坏）都返回 `null`，
   自动回退到上游原实现 —— 装了 fork 绝不能比原版更糟。
 
+### WebDAV 同步在 Android 上怎么跑通
+
+`src/extensions/webdavSync.ts` 是上游 3400 行的同步模块，原本直接 `import { readDir, stat, ... } from '@tauri-apps/plugin-fs'`。
+桌面端没问题；Android 上库目录是 SAF（`content://`），plugin-fs 一律「路径不存在」——同步按下去必然失败。
+
+改动只有三件事（算法、冲突策略、WebDAV 协议逻辑一行没动）：
+
+1. **7 个 fs 函数改从 `core/fsBridge` 导入**（桥按 `content://` 分流到 Kotlin SafPlugin，桌面转发 plugin-fs，签名一致）；
+2. **3 处 `{ baseDir: AppLocalData }` 改绝对路径**（桥只吃绝对路径）+ 缓存一次 `appLocalDataDir()`；
+   顺手让桥的 desktop 分支透传 `opts`（`stat/readFile/readTextFile/exists` 原先吞掉 opts，相对路径必炸）；
+3. **两处库扫描 `readDir(..., { fresh: true })`**，同步收尾 `fileTree.refresh()`。
+
+HTTP 仍走 `plugin-http`（动态 import 优先，裸 `fetch` 只作兜底）—— Android WebView 的 fetch 过不了明文/自签。
+
 ## 5. 已知限制
 
 1. **首次建索引**：4000 文件约 1.8s（release）。启动时会预热，首次打开面板可能仍是原路径。
@@ -207,7 +223,8 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
    仍未做：
    - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；
    - 签名走 `scripts/android/sign-apk.sh`（本机 debug keystore），正式发布需换自己的 release keystore；
-   - 桌面端仍专有的能力：WebDAV 同步；文件监听在 Android 上是 30s 轮询（非实时，且只在 App 前台跑）；
+   - 文件监听在 Android 上是 30s 轮询（非实时，且只在 App 前台跑）；
+   - WebDAV 同步已能在 SAF 库上跑（fs 调用走桥），但**未在真机验证**过冲突/删除语义；
 4. **索引清理**：换库目录会各留一份 db，暂无过期清理。
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
 6. **构建时间代价**：加了 `[lib]` 后 `flymd` crate 会编两遍（lib + bin），release+LTO 从 ~4.5min 涨到 ~15min。

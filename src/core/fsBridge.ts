@@ -36,14 +36,17 @@ const bridge = createFsBridge({
   saf: safCall,
   desktop: {
     readDir: (p, o) => fsReadDir(p as any, o as any),
-    stat: (p) => fsStat(p as any),
-    exists: (p) => fsExists(p as any),
+    // stat / exists / readFile / readTextFile 也必须透传 opts：上游会把它们和
+    // `{ baseDir: BaseDirectory.AppLocalData }` 一起用（同步日志、元数据都在 App 私有目录），
+    // 吞掉 opts 等于让相对路径直接找不到文件。
+    stat: (p, o) => fsStat(p as any, o as any),
+    exists: (p, o) => fsExists(p as any, o as any),
     mkdir: (p, o) => fsMkdir(p as any, o as any),
     rename: (a, b) => fsRename(a as any, b as any),
     remove: (p, o) => fsRemove(p as any, o as any),
-    readTextFile: (p) => fsReadTextFile(p as any),
+    readTextFile: (p, o) => fsReadTextFile(p as any, o as any),
     writeTextFile: (p, c, o) => fsWriteTextFile(p as any, c, o as any),
-    readFile: (p) => fsReadFile(p as any),
+    readFile: (p, o) => fsReadFile(p as any, o as any),
     writeFile: (p, d, o) => fsWriteFile(p as any, d as any, o as any),
     copyFile: (a, b, o) => fsCopyFile(a as any, b as any, o as any),
   },

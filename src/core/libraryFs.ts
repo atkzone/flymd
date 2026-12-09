@@ -147,13 +147,21 @@ export async function listDirOnce(dir: string): Promise<LibEntry[]> {
   }
 }
 
-// 递归获取目录下所有支持的文档文件（用于快速搜索）
-export async function listAllFiles(dir: string, maxDepth = 10): Promise<LibEntry[]> {
+// 递归获取目录下所有支持的文档文件（用于快速搜索 / 外部改动轮询）
+//
+// `fresh`：每层都绕过 SAF 目录缓存。外部改动轮询与同步前比对必须用它 ——
+// 吃缓存就只能看到上次列过的内容，别的 App 新加的笔记永远发现不了。
+export async function listAllFiles(
+  dir: string,
+  maxDepth = 10,
+  opts?: { fresh?: boolean },
+): Promise<LibEntry[]> {
   const result: LibEntry[] = []
+  const dirOpts = { recursive: false, ...(opts?.fresh ? { fresh: true } : {}) }
   async function walk(d: string, depth: number) {
     if (depth > maxDepth) return
     try {
-      const entries = await readDir(d, { recursive: false } as any)
+      const entries = await readDir(d, dirOpts as any)
       for (const it of ((entries as any[]) || [])) {
         const p: string = typeof it?.path === 'string'
           ? it.path

@@ -4,8 +4,14 @@
 
 import type { Store } from '@tauri-apps/plugin-store'
 import { getActiveLibraryRoot, getActiveLibraryId, getActiveLibraryName } from '../utils/library'
-import { readDir, stat, readFile, writeFile, mkdir, exists, open as openFileHandle, BaseDirectory, remove } from '@tauri-apps/plugin-fs'
+// 文件系统操作统一走桥：桌面端转发 plugin-fs，Android 上 content:// 转发 Kotlin SafPlugin，
+// 调用签名与 plugin-fs 一致。直接 import plugin-fs 的后果是「库目录在 SAF 上完全不可用」——
+// readDir/stat/读写/删除全部报「路径不存在」，同步一开就失败。
+import { readDir, stat, readFile, writeFile, mkdir, exists, remove } from '../core/fsBridge'
+// 仅剩按句柄追加日志这一处：桥没有 FileHandle 抽象，且它只写 App 私有目录（非 SAF）。
+import { open as openFileHandle } from '@tauri-apps/plugin-fs'
 import { appLocalDataDir } from '@tauri-apps/api/path'
+import fileTree from '../fileTree'
 import { ask } from '@tauri-apps/plugin-dialog'
 import { t } from '../i18n'
 import { showConflictDialog, showLocalDeleteDialog, showRemoteDeleteDialog, showUploadMissingRemoteDialog } from '../dialog'
@@ -111,6 +117,18 @@ function joinLocalDataPath(dir: string, file: string): string {
   const sep = dir.includes('\\') ? '\\' : '/'
   const cleanDir = dir.replace(/[\\/]+$/, '')
   return cleanDir + sep + file
+}
+
+/**
+ * App 私有目录里的文件 → 绝对路径。
+ *
+ * 原先这几处传的是 `{ baseDir: <AppLocalData> }` + 裸文件名，只有 plugin-fs 认这套；
+ * 现在读写都走桥（桥只吃绝对路径），所以先算绝对路径再交给桥 —— 一次缓存，之后只是字符串拼接。
+ */
+let _appLocalDataDirCache: string | null = null
+async function appLocalDataPath(file: string): Promise<string> {
+  if (!_appLocalDataDirCache) _appLocalDataDirCache = await appLocalDataDir()
+  return joinLocalDataPath(_appLocalDataDirCache, file)
 }
 
 function normalizeLocalRootForKey(root: string): string {
@@ -384,7 +402,7 @@ function tryParseSyncLogLineTime(line: string): number {
 
 async function readSyncLogText(): Promise<string> {
   try {
-    const data = await readFile(SYNC_LOG_FILENAME as any, { baseDir: BaseDirectory.AppLocalData } as any)
+    const data = await readFile(await appLocalDataPath(SYNC_LOG_FILENAME))
     return new TextDecoder().decode(data || new Uint8Array())
   } catch {
     return ''
@@ -394,7 +412,7 @@ async function readSyncLogText(): Promise<string> {
 async function writeSyncLogText(text: string): Promise<void> {
   try {
     const enc = new TextEncoder().encode(String(text || ''))
-    await writeFile(SYNC_LOG_FILENAME as any, enc as any, { baseDir: BaseDirectory.AppLocalData } as any)
+    await writeFile(await appLocalDataPath(SYNC_LOG_FILENAME), enc)
   } catch {}
 }
 
@@ -644,16 +662,18 @@ async function syncLog(msg: string): Promise<void> {
     const ts = new Date()
     const localTs = formatSyncLogTimestamp(ts)
     const enc = new TextEncoder().encode(localTs + ' ' + msg + '\n')
-    const logPath = SYNC_LOG_FILENAME
-    const logHandle = await openFileHandle(logPath as any, { read: true, write: true, append: true, create: true, baseDir: BaseDirectory.AppLocalData } as any)
+    // 绝对路径：日志在 App 私有目录，不是 SAF 库；openFileHandle 也要绝对路径，
+    // 这样「追加的句柄」和「查大小的 stat」看的是同一个文件。
+    const logPath = await appLocalDataPath(SYNC_LOG_FILENAME)
+    const logHandle = await openFileHandle(logPath as any, { read: true, write: true, append: true, create: true } as any)
     try {
       const STAT_THRESHOLD = 5 * 1024 * 1024 // 5MB
       try {
-        const statInfo = await stat(logPath as any, { baseDir: BaseDirectory.AppLocalData } as any)
+        const statInfo = await stat(logPath as any)
         if (statInfo && typeof statInfo.size === 'number' && statInfo.size > STAT_THRESHOLD) {
           // 先关闭句柄再截断（Windows 下需要重新打开为写模式）
           try { await (logHandle as any).close() } catch {}
-          const fresh = await openFileHandle(logPath as any, { write: true, truncate: true, create: true, baseDir: BaseDirectory.AppLocalData } as any)
+          const fresh = await openFileHandle(logPath as any, { write: true, truncate: true, create: true } as any)
           try { await (fresh as any).write(enc as any) } finally { try { await (fresh as any).close() } catch {} }
           return
         }
@@ -759,7 +779,8 @@ async function quickSummarizeLocal(root: string): Promise<LocalStructureHint> {
 
   async function walk(dir: string, rel: string) {
     let ents: any[] = []
-    try { ents = await readDir(dir, { recursive: false } as any) as any[] } catch { ents = [] }
+    // fresh：同步前扫描必须看到真实目录内容（SAF 上吃目录缓存会漏掉外部/上一次同步新增的文件）
+    try { ents = await readDir(dir, { recursive: false, fresh: true } as any) as any[] } catch { ents = [] }
     for (const e of ents) {
       const name = String(e.name || '')
       if (!name) continue
@@ -1355,7 +1376,8 @@ async function scanLocal(root: string, lastMeta?: SyncMetadata): Promise<Map<str
 
   async function walk(dir: string, rel: string) {
     let ents: any[] = []
-    try { ents = await readDir(dir, { recursive: false } as any) as any[] } catch { ents = [] }
+    // fresh：同步前扫描必须看到真实目录内容（SAF 上吃目录缓存会漏掉外部/上一次同步新增的文件）
+    try { ents = await readDir(dir, { recursive: false, fresh: true } as any) as any[] } catch { ents = [] }
     for (const e of ents) {
       const name = String(e.name || '')
       if (!name) continue
@@ -2987,6 +3009,9 @@ export async function syncNow(reason: SyncReason): Promise<{ uploaded: number; d
       await writeLocalStructureHint(localRoot, postHint)
       await syncLog('[save-hint] 已更新本地结构快照')
     } catch {}
+    // 下载/新建带来的目录结构变化要立刻反映到侧栏与索引（Android 上没有文件监听，
+    // 单靠 30s 轮询会让用户以为同步没生效）
+    try { fileTree.refresh() } catch {}
 
     try {
       let msg = `同步完成（`

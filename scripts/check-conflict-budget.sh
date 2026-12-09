@@ -43,8 +43,10 @@ declare -A BUDGET=(
   ["src/ui/quickSearch.ts"]=40
   # main.ts：移动端落地点 —— fs 导入切桥(2) + 选库目录走平台入口(8)
   ["src/main.ts"]=24
-  # libraryFs：只换 fs 来源（readDir/stat 从桥来），逻辑一行没改
-  ["src/core/libraryFs.ts"]=4
+  # libraryFs：只换 fs 来源（readDir/stat 从桥来），逻辑一行没改。
+  # 1.4.5.Modify26120904 起放宽到 20：listAllFiles 必须能带 `fresh`（绕 SAF 目录缓存），
+  # 否则外部改动轮询与索引预热永远读同一份旧快照。改动仍是「参数 + 透传」，无逻辑重写。
+  ["src/core/libraryFs.ts"]=20
   # platform.ts：上游这份文件本身就是「Android 走 SAF」的空壳（android_* invoke 桩），
   # 我们的改动就是把它填实：选择器/读写/持久化授权全部改成真实 SAF 调用。
   ["src/platform.ts"]=70
@@ -68,6 +70,12 @@ declare -A BUDGET=(
   ["vite.config.ts"]=22
   # - appInfo.ts：上游的版本常量出口，改 3 行让它优先用注入值。
   ["src/core/appInfo.ts"]=12
+  # webdavSync.ts：Android 上必须让同步能跑 SAF 库。改动全部是「换 fs 来源 + 换路径形态」：
+  #   - 7 个 fs 函数从 @tauri-apps/plugin-fs 换成 core/fsBridge（桥按 content:// 分流）；
+  #   - 3 处 BaseDirectory.AppLocalData 改绝对路径（桥只吃绝对路径）；
+  #   - 两处扫描 readDir 加 fresh（否则吃 SAF 目录缓存，扫不到外部新增）。
+  # 同步算法、冲突策略、WebDAV 协议逻辑一行没动 —— 冲突面是可控的局部替换，给 50。
+  ["src/extensions/webdavSync.ts"]=50
 )
 # 未列出的上游文件默认预算
 DEFAULT_BUDGET=8

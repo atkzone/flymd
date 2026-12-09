@@ -266,7 +266,8 @@ export function initLibraryPoller(env: PollerEnv = {}): () => void {
 
   const poller = createLibraryPoller({
     ...env.deps,
-    listTree: (root) => listAllFiles(root),
+    // fresh：轮询的全部意义就是「看见外部改动」，吃 SAF 目录缓存等于永远看旧快照
+    listTree: (root) => listAllFiles(root, 10, { fresh: true }),
     pushOne: (root, path) => pushOneDoc(root, path),
     // 删除与大批变更都重建；force 是为了跳过 5 分钟成败缓存
     rebuild: (root) => warmPushedIndex(root, { force: true }),

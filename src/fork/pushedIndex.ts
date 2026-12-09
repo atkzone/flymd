@@ -137,7 +137,9 @@ export function warmPushedIndex(root: string, opts: WarmOptions = {}): Promise<b
 
   const task = (async (): Promise<boolean> => {
     try {
-      const entries = await listAllFiles(root)
+      // fresh：建索引必须看到真实目录内容。吃缓存的话，上次 scan 之后新增/删除的文件
+      // 在这一轮里既不会进也不会出，索引与实际文件长期漂移。
+      const entries = await listAllFiles(root, 10, { fresh: true })
       if (!entries || entries.length === 0) {
         settled.set(root, { at: Date.now(), ok: false })
         return false
