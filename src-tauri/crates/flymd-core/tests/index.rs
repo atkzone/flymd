@@ -233,17 +233,87 @@ fn both_mode_merges_path_and_content_without_duplicates() {
     assert_eq!(uniq.len(), rels.len(), "both 模式出现了重复条目: {rels:?}");
 }
 
+/// 造一份结构合法的最小 PDF（一页、Helvetica、单行文本）。
+/// 手写 xref 偏移最容易错，这里按对象顺序记录真实偏移。
+fn minimal_pdf(page_text: &str) -> String {
+    let content = format!("BT /F1 12 Tf 20 200 Td ({page_text}) Tj ET\n");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] \
+         /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_string(),
+        format!("<< /Length {} >>\nstream\n{}endstream", content.len(), content),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>"
+            .to_string(),
+    ];
+
+    let mut out = String::from("%PDF-1.4\n");
+    let mut offsets: Vec<usize> = Vec::new();
+    for (i, body) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.push_str(&format!("{} 0 obj\n{}\nendobj\n", i + 1, body));
+    }
+    let xref_at = out.len();
+    out.push_str(&format!("xref\n0 {}\n", objects.len() + 1));
+    out.push_str("0000000000 65535 f \n");
+    for off in &offsets {
+        out.push_str(&format!("{:010} 00000 n \n", off));
+    }
+    out.push_str(&format!(
+        "trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{}\n%%EOF\n",
+        objects.len() + 1,
+        xref_at
+    ));
+    out
+}
+
 #[test]
-fn binary_and_pdf_are_indexed_by_name_only() {
+fn broken_pdf_is_still_indexed_by_name() {
     let lib = TempLib::new("bin");
+    // 坏 PDF：解析器读不出正文，但不能让整次同步失败
     lib.write("doc.pdf", "%PDF-1.4 binary-ish");
     let mut idx = mem_index(&lib);
     idx.sync().unwrap();
 
     // 按文件名能搜到
     assert_eq!(idx.search("doc.pdf", Mode::Path, 10).unwrap().len(), 1);
-    // pdf 不抽正文
-    assert!(idx.search("PDF-1.4", Mode::Content, 10).unwrap().is_empty());
+    // 正文没内容（垃圾字节），这条不能命中
+    assert!(idx.search("binary-ish", Mode::Content, 10).unwrap().is_empty());
+    assert_eq!(idx.status().doc_count, 1, "坏 PDF 仍要留在索引里");
+}
+
+#[test]
+fn pdf_body_is_extracted_and_searchable() {
+    let lib = TempLib::new("pdfbody");
+    lib.write("report.pdf", &minimal_pdf("Quarterly Revenue Marker"));
+    let mut idx = mem_index(&lib);
+    let st = idx.sync().unwrap();
+
+    assert_eq!(st.added, 1);
+    assert!(st.bytes_read > 0, "PDF 字节要真读进来");
+    // 正文命中（fork 之前只能靠文件名）
+    let hits = idx.search("Revenue Marker", Mode::Content, 10).unwrap();
+    assert_eq!(hits.len(), 1, "PDF 正文必须可全文检索");
+    assert_eq!(hits[0].rel_path, "report.pdf");
+    // 文件名命中照旧
+    assert_eq!(idx.search("report", Mode::Path, 10).unwrap().len(), 1);
+}
+
+#[test]
+fn pdf_reindex_one_extracts_body_too() {
+    let lib = TempLib::new("pdfone");
+    lib.write("a.md", "# a");
+    let mut idx = mem_index(&lib);
+    idx.sync().unwrap();
+
+    // 同步之后新落一份 PDF：单文件刷新路径也要抽正文
+    lib.write("late.pdf", &minimal_pdf("Late Arrival Marker"));
+    assert!(idx.reindex_one("late.pdf").unwrap());
+
+    let hits = idx.search("Arrival Marker", Mode::Content, 10).unwrap();
+    assert_eq!(hits.len(), 1, "reindex_one 也要抽 PDF 正文");
+    assert_eq!(hits[0].rel_path, "late.pdf");
 }
 
 #[test]

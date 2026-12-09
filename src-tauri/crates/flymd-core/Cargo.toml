@@ -9,6 +9,9 @@ description = "flymd fork: local full-text index + (future) LAN P2P core, no tau
 # bundled：把 SQLite C 源码一起编进来，不依赖系统 sqlite3，Android/Windows 行为一致
 rusqlite = { version = "0.32", features = ["bundled"] }
 walkdir = "2"
+# 桌面端 PDF 正文抽取：纯 Rust（lopdf + encoding_rs），可交叉编译到 Android，
+# 但 Android 上的库是 content:// 读不到，PDF 正文由前端 pdfjs 抽好后推过来
+pdf-extract = "0.7"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 

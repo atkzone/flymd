@@ -13,7 +13,8 @@
 // 2. **正文拿不到就不传 `body`**，后端会保留已有正文；绝不能传空串 —— 那等于把全文索引清空。
 // 3. 任何失败都静默返回，调用方照旧走上游全树扫描，装了 fork 不允许比原版更糟。
 
-import { readTextFile, stat } from '../core/fsBridge'
+import { readFile, readTextFile, stat } from '../core/fsBridge'
+import { extractPdfText } from './pdfText'
 import { listAllFiles, type LibEntry } from '../core/libraryFs'
 import { baseNameOf, relSegments, trimSlashes } from '../core/androidUri'
 import { forkPushDocs, type PushDocInput } from './forkApi'
@@ -27,9 +28,34 @@ export const MAX_DOCS = 5000
 /** 每批推送条数（控制单次 IPC 的正文体积） */
 export const PUSH_CHUNK = 64
 
-/** 这些后缀才抽正文；pdf 之类二进制只做路径索引（与 Rust 侧 `is_text_name` 一致） */
+/** 这些后缀才抽正文；png 之类二进制只做路径索引（与 Rust 侧 `is_text_name` 一致） */
 export function hasIndexableBody(name: string): boolean {
-  return /\.(md|markdown|txt|mdown|mkd)$/i.test(String(name || ''))
+  return bodyKind(name) !== null
+}
+
+/** 正文抽取方式：纯文本直接 readTextFile；PDF 要读 bytes 再交给 pdfjs */
+export function bodyKind(name: string): 'text' | 'pdf' | null {
+  const n = String(name || '')
+  if (/\.(md|markdown|txt|mdown|mkd)$/i.test(n)) return 'text'
+  if (/\.pdf$/i.test(n)) return 'pdf'
+  return null
+}
+
+/** 读一份文档的正文；失败返回空串（调用方据此退回「只索引文件名」） */
+export async function readDocBody(absPath: string, name: string): Promise<string> {
+  const kind = bodyKind(name)
+  if (!kind) return ''
+  try {
+    if (kind === 'text') {
+      const text = await readTextFile(absPath)
+      return typeof text === 'string' ? text : ''
+    }
+    const bytes = await readFile(absPath)
+    if (!bytes || bytes.length === 0) return ''
+    return await extractPdfText(bytes)
+  } catch {
+    return ''
+  }
 }
 
 /**
@@ -87,15 +113,12 @@ export async function collectDocs(
       // stat 失败也别跳过：路径索引本身有用（列表/按名搜），只是元数据为 0
     }
     const doc: PushDocInput = { relPath, size, mtimeMs }
-    if (readBody && hasIndexableBody(ent.name) && size <= MAX_READ_BYTES) {
-      try {
-        const text = await readTextFile(ent.path)
-        if (typeof text === 'string' && text.length > 0) {
-          doc.body = text.length > MAX_BODY_BYTES ? text.slice(0, MAX_BODY_BYTES) : text
-          bodies += 1
-        }
-      } catch {
-        // 读不出来就当没有正文（后端会保留旧正文），不阻断整批
+    if (readBody && bodyKind(ent.name) && size <= MAX_READ_BYTES) {
+      // 只读一次：PDF 走 bytes + pdfjs，文本走 readTextFile（同一入口，失败都返回空串）
+      const text = await readDocBody(ent.path, ent.name)
+      if (text.length > 0) {
+        doc.body = text.length > MAX_BODY_BYTES ? text.slice(0, MAX_BODY_BYTES) : text
+        bodies += 1
       }
     }
     docs.push(doc)

@@ -80,6 +80,13 @@ function makeHarness(opts = {}) {
     },
   }
 
+  // PDF 走这一条（读 bytes 再交给 pdfjs）；opts.pdfText 控制抽出来的正文
+  const readFileCalls = []
+  fsBridge.readFile = async (p) => {
+    readFileCalls.push(p)
+    return new Uint8Array([1, 2, 3])
+  }
+
   const libraryFs = {
     async listAllFiles() {
       listCalls += 1
@@ -100,6 +107,8 @@ function makeHarness(opts = {}) {
     '../core/libraryFs': libraryFs,
     '../core/androidUri': androidUri,
     './forkApi': forkApi,
+    // PDF 正文抽取：默认抽不出内容（等价于坏 PDF），用例按需覆盖
+    './pdfText': { extractPdfText: opts.extractPdfText || (async () => '') },
   })
 
   return {
@@ -108,6 +117,7 @@ function makeHarness(opts = {}) {
     pushes,
     statCalls,
     readCalls,
+    readFileCalls,
     get listCalls() {
       return listCalls
     },
@@ -134,14 +144,18 @@ test('relPathUnder: 库根是子树时按树根段数组相减', () => {
   assert.equal(mod.relPathUnder(subRoot, `${TREE}/work/notes/x/y.md`), 'x/y.md')
 })
 
-test('hasIndexableBody: 只认文本后缀，pdf/图片不抽正文', () => {
+test('hasIndexableBody: 文本与 PDF 都抽正文，其余二进制不抽', () => {
   const { mod } = makeHarness()
-  for (const n of ['a.md', 'a.MARKDOWN', 'a.txt', 'a.mdown', 'a.mkd']) {
+  for (const n of ['a.md', 'a.MARKDOWN', 'a.txt', 'a.mdown', 'a.mkd', 'a.pdf', 'a.PDF']) {
     assert.equal(mod.hasIndexableBody(n), true, `${n} 应该有正文`)
   }
-  for (const n of ['a.pdf', 'a.png', 'a.jpg', 'a.docx', 'noext']) {
+  for (const n of ['a.png', 'a.jpg', 'a.docx', 'noext']) {
     assert.equal(mod.hasIndexableBody(n), false, `${n} 不该读正文`)
   }
+  // 文本与 PDF 的读取通道不同：前者 readTextFile，后者 readFile + pdfjs
+  assert.equal(mod.bodyKind('a.md'), 'text')
+  assert.equal(mod.bodyKind('a.pdf'), 'pdf')
+  assert.equal(mod.bodyKind('a.png'), null)
 })
 
 // ---------------- collectDocs ----------------
@@ -165,7 +179,12 @@ test('collectDocs: 读正文 + 元数据，遍历完整时 complete=true', async
   assert.deepEqual(
     h.readCalls.map((p) => p.replace(TREE, '')),
     ['/a.md'],
-    'pdf 不该被读正文（省一次 SAF 打开流）',
+    '文本走 readTextFile；pdf 不走这条',
+  )
+  assert.deepEqual(
+    h.readFileCalls.map((p) => p.replace(TREE, '')),
+    ['/b.pdf'],
+    'pdf 走 readFile（bytes → pdfjs）',
   )
 })
 

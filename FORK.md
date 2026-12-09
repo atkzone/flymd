@@ -85,16 +85,17 @@ src-tauri/crates/flymd-core/     # 纯 Rust（无 tauri 依赖，可独立单测
   src/fs.rs                      #   walkdir 一次遍历（替代前端逐条 stat）
   src/search.rs                  #   SQLite + FTS5 索引 / 增量同步 / 检索
   src/trash.rs                   #   回收站（Android 上明确报不支持）
-  tests/index.rs                 #   16 条集成测试 + 4000 文件基准
+  tests/index.rs                 #   18 条集成测试 + 4000 文件基准
 src-tauri/src/fork/api.rs        # 单入口命令 fork_api(method, payload)
 src-tauri/src/fork/mobile.rs     # 单入口命令 android_fs(method, payload) + Kotlin 插件注册
 src-tauri/mobile/android/…       #   SafPlugin.kt + MainActivity.kt 真源码（gen/ 被 gitignore，构建前同步）
-src/fork/{searchRank,forkApi,indexedSearch,androidLibrary,mobileBack,mobileOverlays,libraryPoll}.ts
+src/fork/{searchRank,forkApi,indexedSearch,androidLibrary,mobileBack,mobileOverlays,libraryPoll,pdfText}.ts
 src/core/{androidUri,bridgeCore,fsBridge,base64}.ts   # content:// 透明桥 + 二进制 base64 通道
 tests/android-saf.test.mjs       #   22 条前端断言（虚拟路径 + 桥行为 + 二进制保真）
 tests/android-shell.test.mjs     #   19 条（insets 源码守卫 + 返回键层栈 + 弹层清单）
 tests/library-poll.test.mjs      #   15 条（外部改动轮询：换库/宽限/删除重建/读失败保基线）
 tests/webdav-mobile.test.mjs     #   13 条（fresh 绕缓存 + opts 透传 + WebDAV 接桥形状）
+tests/pdf-text.test.mjs          #   23 条（PDF 归一化 + 限页限字 + 超时兜底 + readFile 而非 readTextFile）
 scripts/android-build.sh          # Android 一键构建
 scripts/win-build.sh              # Windows 出包（ASCII target + 按完整版号命名）
 scripts/version.sh                # 版本号：<基线>.Modify<YYMMDD><NN>（get/next/base/sync）
@@ -215,10 +216,32 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 
 HTTP 仍走 `plugin-http`（动态 import 优先，裸 `fetch` 只作兜底）—— Android WebView 的 fetch 过不了明文/自签。
 
+### PDF 正文索引（两端各一套实现，语义对齐）
+
+早期 PDF 只做文件名索引 —— PDF 里写了什么搜不到。现在两端的入口不同，但契约一致：
+
+| | 桌面（本机目录） | Android（SAF `content://`） |
+|---|---|---|
+| 谁读文件 | Rust `walkdir` | WebView（Rust 读不到 SAF） |
+| 谁解析 | `pdf-extract`（纯 Rust） | `pdfjs-dist`（懒加载，worker 按 `workerPort`→`workerSrc` 兜底） |
+| 入口 | `fs::read_pdf_text` ← `read_entry_body` / `reindex_one` | `extractPdfText` ← `pushedIndex.readDocBody` |
+| 上限 | 输入 32MB / 正文 17 万字符 | 输入 8MB / 正文 12 万字符 / 单文件 8s |
+
+**归一化是这一轮的重点**：PDF 抽取器每行都硬换行，直接入库会让 `hello world` 变成两个词。
+两端同一套规则（`fs::normalize_pdf_text` 与 `pdfText.normalizePdfText`）：
+单换行 → 空格、连续空行 / 换页符 → 段落、行尾 `-` + 下一行字母 → 断词复原、控制字符清掉。
+
+**失败面**：解析失败一律「没有正文」，不能抛错 —— 一条坏 PDF 不能让整次同步 / 整批推送失败，
+也不能传空串（`body=''` 会把已有全文索引清空，后端 `body=None` 才是「保留原正文」）。
+
 ## 5. 已知限制
 
 1. **首次建索引**：4000 文件约 1.8s（release）。启动时会预热，首次打开面板可能仍是原路径。
-2. **PDF** 只索引文件名，不抽正文。
+2. **PDF** 已抽正文（桌面走 Rust `pdf-extract`，Android 走 WebView 里的 pdfjs），但有边界：
+   - 只抽前 40 页、最多 12 万字符（前端）/ 17 万字符（Rust，按 3 字节/字的 UTF-8 最坏宽度折算）；
+   - **扫描件 / 图片型 PDF 抽不出字**（那是 OCR 的活，本轮不做）；
+   - 单份 PDF 超过 32MB 不解析（结构被截断只会解出乱码），Android 上超过 8MB 不读；
+   - 前端抽取单文件 8s 超时，超时按「没有正文」处理。
 3. **Android**：APK 已能出（arm64），SAF 已真实实现（目录选择 / 列目录 / 文本+二进制读写 / 建删改名 / 持久化授权）。
    仍未做：
    - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；

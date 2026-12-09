@@ -23,6 +23,10 @@ use crate::fs;
 /// 单文件正文入库上限（大文件只索引前 512KB，避免索引库爆掉）
 pub const MAX_BODY_BYTES: usize = 512 * 1024;
 
+/// PDF 正文的字符上限：按 UTF-8 最坏宽度（3 字节/字）折算，
+/// 保证中文 PDF 抽出的正文也不会把 `MAX_BODY_BYTES` 顶穿。
+pub const MAX_PDF_CHARS: usize = MAX_BODY_BYTES / 3;
+
 const META_TOKENIZER: &str = "tokenizer";
 const META_LAST_SYNC: &str = "last_sync_ms";
 
@@ -476,8 +480,10 @@ impl Index {
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_millis() as u64)
             .unwrap_or(0);
-        let keep_body = fs::is_text_name(&name);
-        let body = if keep_body {
+        // 纯文本直读；PDF 走解析器（同 sync：只索引文件名等于 PDF 内容搜不到）
+        let body = if fs::is_pdf_name(&name) {
+            fs::read_pdf_text(&abs, fs::MAX_PDF_INPUT_BYTES, MAX_PDF_CHARS).0
+        } else if fs::is_text_name(&name) {
             fs::read_body(&abs, MAX_BODY_BYTES).0
         } else {
             String::new()
@@ -977,12 +983,19 @@ pub fn make_snippet(body: &str, needle: &str, radius: usize) -> String {
     s
 }
 
-/// 只给文本类后缀抽正文；pdf/png 等二进制只做路径索引。
+/// 只给文本类后缀抽正文；png 等二进制只做路径索引。
+///
+/// PDF 单独走解析器（fork 起支持）：它是二进制，但正文对检索最有价值 ——
+/// 只索引文件名等于「PDF 里写了什么搜不到」。
 fn read_entry_body(ent: &fs::FileEntry) -> (String, u64, bool) {
+    let abs = Path::new(&ent.abs_path);
+    if fs::is_pdf_name(&ent.name) {
+        return fs::read_pdf_text(abs, fs::MAX_PDF_INPUT_BYTES, MAX_PDF_CHARS);
+    }
     if !fs::is_text_name(&ent.name) {
         return (String::new(), 0, false);
     }
-    fs::read_body(Path::new(&ent.abs_path), MAX_BODY_BYTES)
+    fs::read_body(abs, MAX_BODY_BYTES)
 }
 
 fn join_abs(root: &str, rel: &str) -> String {
