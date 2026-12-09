@@ -12,13 +12,18 @@
 
   本模块就是第 ②  步的答案来源：
   - 各 UI 用 `registerBackHandler` 登记自己的关闭动作（返回 true = 关掉了东西）；
-  - `priority` 大的先问（内层浮层 > 外层抽屉），同优先级按注册先后；
+  - `priority` 大的先问，同优先级按注册先后；当前的档位：
+      60 弹层（mobileOverlays：搜索/命令面板/主题/各类对话框）
+      30 FAB 菜单
+      20 文件库抽屉
   - 任何一个 handler 返回 true 就停，后面的不再问。
 
   之所以不用 `history.pushState / popstate`：WebView 的历史栈和「当前打开了哪些层」
   是两套状态，人工对齐容易在「层已经被按钮关掉」时留下幽灵历史条目，
   返回键就得按两次才退出。这里只信 UI 自己报的状态。
 */
+
+import { closeTopOverlay, type OverlayDom } from './mobileOverlays'
 
 export type BackHandler = () => boolean
 
@@ -90,6 +95,8 @@ export function installAndroidBack(
 ): void {
   if (win.__flymdAndroidBackInstalled) return
   win.__flymdAndroidBackInstalled = true
+  // 弹层最内层（60）：搜索面板、命令面板、主题、各类对话框都盖在抽屉和 FAB 之上
+  registerBackHandler('overlay-layer', () => closeTopOverlay(doc as unknown as OverlayDom), 60)
   // 抽屉先挂（优先级 20）；FAB 菜单由 mobile.ts 用 30 注册，排在内层
   registerBackHandler('library-drawer', () => closeLibraryDrawer(doc), 20)
   win.__flymdAndroidBack = () => handleAndroidBack()

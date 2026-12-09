@@ -1,11 +1,13 @@
 // Android 外壳（状态栏安全区 + 返回键）门禁：
 //   1. MainActivity.kt —— 真源码里必须真的补 insets padding、接管返回键；
 //   2. mobileBack.ts   —— 层栈的优先级 / 消费语义 / 异常隔离都是行为断言；
-//   3. 挂载点         —— mobile.ts 的 fab-menu 优先级高于抽屉，platform-integration 装了全局入口。
+//   3. mobileOverlays.ts —— 弹层清单：只关最内层、优先点关闭按钮、hidden 不算开；
+//   4. 挂载点         —— 弹层 > FAB 菜单 > 抽屉，platform-integration 装了全局入口。
 //
 // 跑法：npm test（node --test tests/*.test.mjs）
 import assert from 'node:assert/strict'
-import { readFileSync } from 'node:fs'
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import path from 'node:path'
 import test from 'node:test'
 import vm from 'node:vm'
 import { fileURLToPath } from 'node:url'
@@ -14,24 +16,44 @@ import ts from 'typescript'
 const ROOT = new URL('..', import.meta.url)
 const read = (rel) => readFileSync(new URL(rel, ROOT), 'utf8')
 
-/** 每次调用都新建 tm 上下文，模块级状态（层栈）互不污染 */
+/**
+ * 加载 TS 模块（支持同仓库相对 import）。
+ * 每次调用新建一个 loader ⇒ 模块级状态（返回键层栈）互不污染。
+ */
 function loadTs(relPath) {
-  const file = new URL(relPath, ROOT)
-  const code = ts.transpileModule(readFileSync(file, 'utf8'), {
-    compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
-  }).outputText
-  const exportsObj = {}
-  const sandbox = {
-    exports: exportsObj,
-    module: { exports: exportsObj },
-    require: (id) => {
-      throw new Error(`未预期的外部依赖: ${id}`)
-    },
-    console: { warn() {}, log() {}, error() {} },
-    Promise,
+  const cache = new Map()
+
+  const resolveSpec = (fromFile, spec) => {
+    if (!spec.startsWith('.')) throw new Error(`未预期的外部依赖: ${spec}`)
+    const base = path.resolve(path.dirname(fromFile), spec)
+    for (const cand of [base, `${base}.ts`, `${base}.js`, path.join(base, 'index.ts')]) {
+      if (existsSync(cand) && statSync(cand).isFile()) return cand
+    }
+    throw new Error(`找不到模块: ${spec}（from ${fromFile}）`)
   }
-  vm.runInNewContext(code, sandbox, { filename: fileURLToPath(file) })
-  return sandbox.exports
+
+  const load = (file) => {
+    const cached = cache.get(file)
+    if (cached) return cached.exports
+    const mod = { exports: {} }
+    cache.set(file, mod) // 先占位：循环依赖时拿到半成品也比死循环好
+    const code = ts.transpileModule(readFileSync(file, 'utf8'), {
+      compilerOptions: { module: ts.ModuleKind.CommonJS, target: ts.ScriptTarget.ES2022 },
+    }).outputText
+    const sandbox = {
+      exports: mod.exports,
+      module: mod,
+      require: (spec) => load(resolveSpec(file, spec)),
+      console: { warn() {}, log() {}, error() {} },
+      Promise,
+      setTimeout,
+      clearTimeout,
+    }
+    vm.runInNewContext(code, sandbox, { filename: file })
+    return mod.exports
+  }
+
+  return load(fileURLToPath(new URL(relPath, ROOT)))
 }
 
 // ---------------------------------------------------------------------------
@@ -78,7 +100,7 @@ test('构建脚本会把 MainActivity.kt 同步进 gen/（真源码不能只躺�
   assert.ok(sh.includes('cp "$src" "$dst"'))
 })
 
-test('挂载点：fab-menu 优先级高于抽屉，且移动端启动时装了全局入口', () => {
+test('挂载点：弹层 > FAB 菜单 > 抽屉，且移动端启动时装了全局入口', () => {
   const mobileSrc = read('src/mobile.ts')
   assert.ok(
     mobileSrc.includes("from './fork/mobileBack'"),
@@ -93,7 +115,15 @@ test('挂载点：fab-menu 优先级高于抽屉，且移动端启动时装了�
   assert.ok(drawerBlock, '抽屉没有登记返回处理')
   const drawerPriority = Number(drawerBlock[1])
 
+  const overlayBlock = backSrc.match(/registerBackHandler\(\s*'overlay-layer'[\s\S]{0,400}?,\s*(\d+)\s*\)/)
+  assert.ok(overlayBlock, '弹层没有登记返回处理（搜索/主题/对话框开着时按返回会直接退出）')
+  const overlayPriority = Number(overlayBlock[1])
+
   assert.ok(fabPriority > drawerPriority, `FAB 菜单(${fabPriority}) 必须先于抽屉(${drawerPriority}) 关闭`)
+  assert.ok(
+    overlayPriority > fabPriority,
+    `弹层(${overlayPriority}) 盖在 FAB 菜单(${fabPriority}) 之上，必须更先关闭`
+  )
 
   const integration = read('src/platform-integration.ts')
   assert.ok(integration.includes('installAndroidBack()'), '启动时没有安装返回键入口')
@@ -138,19 +168,24 @@ test('返回键层栈：注销后不再参与；handler 抛错不卡死返回键
   assert.equal(reached, true, '前一个 handler 抛错后，后面的层仍要被问到')
 })
 
-function stubDom(open) {
-  const panelClasses = new Set(open ? ['mobile-open'] : [])
-  const overlayClasses = new Set(open ? ['show'] : [])
-  const el = (set) => ({
+/** 只满足 classList 契约的最小节点（抽屉 / 遮罩用） */
+function classNode(set) {
+  return {
     classList: {
       contains: (token) => set.has(token),
       remove: (...tokens) => tokens.forEach((t) => set.delete(t)),
     },
-  })
+  }
+}
+
+function stubDom(open) {
+  const panelClasses = new Set(open ? ['mobile-open'] : [])
+  const overlayClasses = new Set(open ? ['show'] : [])
   return {
     doc: {
       getElementById: (id) =>
-        id === 'fileTreePanel' ? el(panelClasses) : id === 'drawerOverlay' ? el(overlayClasses) : null,
+        id === 'fileTreePanel' ? classNode(panelClasses) : id === 'drawerOverlay' ? classNode(overlayClasses) : null,
+      querySelector: () => null, // 没有弹层
       body: { style: { overflow: 'hidden' } },
     },
     panelClasses,
@@ -192,4 +227,197 @@ test('installAndroidBack：没有任何层时返回 false（交给原生去回�
   const win = {}
   mod.installAndroidBack(dom.doc, win)
   assert.equal(win.__flymdAndroidBack(), false)
+})
+
+// ---------------------------------------------------------------------------
+// 3. mobileOverlays.ts：返回键只关最内层那一个弹层
+// ---------------------------------------------------------------------------
+
+/**
+ * 造一个只满足 mobileOverlays 契约的 DOM。
+ * layers: [{ host, shownBy?: 'show'|'hidden'|'presence', open?: boolean, buttons?: { '#xxx-close': [] } }]
+ * 记录每次 click 的目标，用来断言「关的是哪一个、是点按钮还是点遮罩」。
+ * 关闭后的 class 变化按 shownBy 如实模拟（show 型只删 show、hidden 型加 hidden），
+ * 否则「关掉之后还会不会继续消费返回键」这类缺陷会被桩掩盖。
+ */
+function overlayDom(layers) {
+  const clicked = []
+  const nodes = new Map()
+  for (const layer of layers) {
+    const shownBy = layer.shownBy || 'hidden'
+    const open = layer.open !== false
+    const classes = new Set()
+    if (shownBy === 'show' && open) classes.add('show')
+    if (shownBy === 'hidden' && !open) classes.add('hidden')
+
+    const markClosed = () => {
+      if (shownBy === 'show') classes.delete('show')
+      if (shownBy === 'hidden') classes.add('hidden')
+      if (shownBy === 'presence') nodes.delete(layer.host)
+    }
+    const children = {}
+    for (const [sel, btnClasses] of Object.entries(layer.buttons || {})) {
+      children[sel] = {
+        classList: { contains: (t) => btnClasses.includes(t) },
+        querySelector: () => null,
+        click: () => {
+          clicked.push(`${layer.host}${sel}`)
+          markClosed()
+        },
+      }
+    }
+    if (!open && shownBy !== 'hidden') {
+      // show 型「关着」= 元素还在但没 show；presence 型关着 = 根本没这个元素
+      if (shownBy === 'presence') continue
+    }
+    nodes.set(layer.host, {
+      classList: { contains: (t) => classes.has(t) },
+      querySelector: (sel) => children[sel] || null,
+      click: () => {
+        clicked.push(layer.host)
+        markClosed()
+      },
+    })
+  }
+  return { doc: { querySelector: (sel) => nodes.get(sel) || null }, clicked, nodes }
+}
+
+test('弹层：一次返回只关最内层，外面的层保持原样', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  const dom = overlayDom([
+    { host: '.quick-search-overlay', shownBy: 'show' },
+    { host: '#about-overlay', shownBy: 'hidden', buttons: { '#about-close': [] } },
+  ])
+
+  assert.equal(mod.closeTopOverlay(dom.doc), true)
+  assert.deepEqual(dom.clicked, ['.quick-search-overlay'], '只该关搜索面板')
+  assert.ok(dom.nodes.get('#about-overlay'), '关于面板不该被顺手关掉')
+})
+
+test('弹层：优先点关闭按钮（保留模块自己的清理逻辑）', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  const dom = overlayDom([
+    { host: '#rename-overlay', buttons: { '#rename-cancel': [] } },
+  ])
+
+  assert.equal(mod.closeTopOverlay(dom.doc), true)
+  assert.deepEqual(
+    dom.clicked,
+    ['#rename-overlay#rename-cancel'],
+    '重命名对话框禁止遮罩关闭，必须点取消按钮（否则 Promise 挂住）'
+  )
+})
+
+test('弹层：没有关闭按钮的走遮罩点击（target === host）', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  const dom = overlayDom([{ host: '#command-palette-overlay', shownBy: 'show' }])
+
+  assert.equal(mod.closeTopOverlay(dom.doc), true)
+  assert.deepEqual(dom.clicked, ['#command-palette-overlay'])
+})
+
+test('弹层：show 型关掉后只剩裸 class，不能再消费返回（否则要按两次才退出）', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  const dom = overlayDom([{ host: '.quick-search-overlay', shownBy: 'show' }])
+
+  assert.equal(mod.closeTopOverlay(dom.doc), true)
+  assert.equal(mod.closeTopOverlay(dom.doc), false, 'show 已移除，这一层不该还自称开着')
+})
+
+test('弹层：hidden / 没有 show 的不算开着，不能消费返回', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+
+  // 关于面板靠 hidden 开关
+  assert.equal(mod.closeTopOverlay(overlayDom([{ host: '#about-overlay', open: false }]).doc), false)
+  // 搜索面板靠 show 开关
+  assert.equal(mod.closeTopOverlay(overlayDom([{ host: '.quick-search-overlay', shownBy: 'show', open: false }]).doc), false)
+  // 宿主根本不存在
+  assert.equal(mod.closeTopOverlay(overlayDom([]).doc), false)
+})
+
+test('弹层：同步日志浮层盖在同步面板上，先关日志', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  const dom = overlayDom([
+    { host: '#sync-overlay', buttons: { '#sync-close': [] } },
+    { host: '#sync-log-overlay', buttons: { '#sync-log-close': [] } },
+  ])
+
+  assert.equal(mod.closeTopOverlay(dom.doc), true)
+  assert.deepEqual(dom.clicked, ['#sync-log-overlay#sync-log-close'])
+})
+
+test('弹层：DOM 桩缺 querySelector 时不抛错（返回键不能让 App 卡住）', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  assert.equal(mod.closeTopOverlay(null), false)
+  assert.equal(mod.closeTopOverlay(undefined), false)
+  assert.equal(mod.closeTopOverlay({}), false)
+})
+
+test('弹层清单的宿主/开关方式必须对得上真实代码（防上游改名后静默失效）', () => {
+  const mod = loadTs('src/fork/mobileOverlays.ts')
+  assert.ok(mod.OVERLAY_LAYERS.length >= 10, '弹层清单明显少了东西')
+
+  // 收集 src/ 下所有 .ts 的文本：改名的层会在这里立刻变红
+  const files = []
+  const walk = (dir) => {
+    for (const entry of readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name)
+      if (entry.isDirectory()) walk(full)
+      else if (entry.name.endsWith('.ts')) files.push({ path: full, text: readFileSync(full, 'utf8') })
+    }
+  }
+  walk(fileURLToPath(new URL('src', ROOT)))
+
+  for (const layer of mod.OVERLAY_LAYERS) {
+    const token = layer.host.replace(/^[.#]/, '')
+    const btnToken = layer.button ? layer.button.replace(/^[.#]/, '') : null
+    const candidates = files.filter((f) => f.text.includes(token))
+    assert.ok(candidates.length > 0, `弹层 ${layer.name} 的宿主 ${layer.host} 在 src 里找不到`)
+    // 同一个 id 会在 UI 模块和 main.ts 里各出现一次：优先挑带关闭按钮的那个文件
+    const owner = (btnToken && candidates.find((f) => f.text.includes(btnToken))) || candidates[0]
+    if (btnToken) {
+      assert.ok(
+        owner.text.includes(btnToken),
+        `弹层 ${layer.name} 的关闭按钮 ${layer.button} 在 ${path.basename(owner.path)} 里不存在`
+      )
+    }
+
+    // 开关方式是真的会写错的地方：sync-overlay 名字像 ext-overlay，实际是 upl-overlay + hidden
+    if (layer.shownBy === 'presence') continue
+    const lines = owner.text.split('\n')
+    const windows = []
+    lines.forEach((line, i) => {
+      if (line.includes(token)) windows.push(lines.slice(i, i + 250).join('\n'))
+    })
+    const near = windows.join('\n')
+    const want = `'${layer.shownBy}'`
+    assert.ok(
+      near.includes(want),
+      `弹层 ${layer.name} 标成 ${layer.shownBy} 型，但 ${path.basename(owner.path)} 里 ${layer.host} 附近找不到 ${want}`
+    )
+  }
+})
+
+test('installAndroidBack：弹层开着时返回键不碰抽屉', () => {
+  const mod = loadTs('src/fork/mobileBack.ts')
+  const layers = overlayDom([
+    { host: '#about-overlay', classes: [], buttons: { '#about-close': [] } },
+  ])
+  const panelClasses = new Set(['mobile-open'])
+  const overlayClasses = new Set(['show'])
+  const doc = {
+    querySelector: layers.doc.querySelector,
+    getElementById: (id) =>
+      id === 'fileTreePanel' ? classNode(panelClasses) : id === 'drawerOverlay' ? classNode(overlayClasses) : null,
+    body: { style: { overflow: 'hidden' } },
+  }
+  const win = {}
+  mod.installAndroidBack(doc, win)
+
+  assert.equal(win.__flymdAndroidBack(), true)
+  assert.deepEqual(layers.clicked, ['#about-overlay#about-close'], '应该只关关于面板')
+  assert.equal(panelClasses.has('mobile-open'), true, '弹层消费了这次返回，抽屉不能被顺手关掉')
+
+  assert.equal(win.__flymdAndroidBack(), true)
+  assert.equal(panelClasses.has('mobile-open'), false, '第二次返回才轮到抽屉')
 })

@@ -86,10 +86,10 @@ src-tauri/crates/flymd-core/     # 纯 Rust（无 tauri 依赖，可独立单测
 src-tauri/src/fork/api.rs        # 单入口命令 fork_api(method, payload)
 src-tauri/src/fork/mobile.rs     # 单入口命令 android_fs(method, payload) + Kotlin 插件注册
 src-tauri/mobile/android/…       #   SafPlugin.kt + MainActivity.kt 真源码（gen/ 被 gitignore，构建前同步）
-src/fork/{searchRank,forkApi,indexedSearch,androidLibrary,mobileBack}.ts
+src/fork/{searchRank,forkApi,indexedSearch,androidLibrary,mobileBack,mobileOverlays}.ts
 src/core/{androidUri,bridgeCore,fsBridge,base64}.ts   # content:// 透明桥 + 二进制 base64 通道
 tests/android-saf.test.mjs       #   22 条前端断言（虚拟路径 + 桥行为 + 二进制保真）
-tests/android-shell.test.mjs     #   10 条（状态栏 insets 源码守卫 + 返回键层栈行为）
+tests/android-shell.test.mjs     #   19 条（insets 源码守卫 + 返回键层栈 + 弹层清单）
 scripts/android-build.sh          # Android 一键构建
 scripts/win-build.sh              # Windows 出包（ASCII target + 按完整版号命名）
 scripts/version.sh                # 版本号：<基线>.Modify<YYMMDD><NN>（get/next/base/sync）
@@ -127,11 +127,28 @@ scripts/check-conflict-budget.sh  # 冲突预算门禁
 2. **返回键语义**：`TauriActivity` 把 `handleBackNavigation` 定为 false，返回键原本**直接退出 App**
    （抽屉开着也一样）。改用 `OnBackPressedDispatcher`：
    软键盘可见 → 只收键盘；否则调 `window.__flymdAndroidBack()` 问前端有没有层要关
-   （`src/fork/mobileBack.ts` 的层栈，FAB 菜单 30 > 文件库抽屉 20）；
+   （`src/fork/mobileBack.ts` 的层栈，弹层 60 > FAB 菜单 30 > 文件库抽屉 20）；
    前端没消费 → `canGoBack()` 就回退历史 → 否则 `finish()`。
 
 层栈**不用** `history.pushState/popstate`：WebView 历史与「当前开了哪些层」是两套状态，
 层被按钮关掉后会留下幽灵历史条目，返回键就得按两次才退出。
+
+**弹层清单**（`src/fork/mobileOverlays.ts`）不逐个改上游那 11 个模块（预算顶不住，且它们各自
+有清理逻辑），只认 DOM 契约：宿主选择器 + 开关方式 + 关闭按钮。一次返回只关最内层的一层：
+
+| 层 | 宿主 | 开关 | 关闭动作 |
+|---|---|---|---|
+| 确认框 | `.custom-dialog-overlay` | 元素在即开 | 点第一个按钮（取消） |
+| 重命名 / 插入链接 / 上传 | `#rename-overlay` / `#link-overlay` / `#uploader-overlay` | `hidden` | `#rename-cancel` / `#link-cancel` / `#upl-close` |
+| 同步日志 / 同步面板 | `#sync-log-overlay` / `#sync-overlay` | `hidden`（**不是** ext-overlay 的 show） | `#sync-log-close` / `#sync-close` |
+| 扩展面板 | `#extensions-overlay` | `show` | `#ext-close` |
+| 主题面板 | `#theme-panel` | `hidden` | `.theme-panel-close` |
+| 快速搜索 / 命令面板 | `.quick-search-overlay` / `#command-palette-overlay` | `show` | 点遮罩自身 |
+| 关于 | `#about-overlay` | `hidden` | `#about-close` |
+
+开关方式（`show` / `hidden` / `presence`）必须显式标注 —— 同一个仓库里两种写法都有，
+按名字猜必错：`sync-overlay` 的 class 是 `upl-overlay`，混进 `add('show')` 会让返回键永远关不掉它。
+门禁里有一条会拿真实源码核对每个「宿主 + 开关方式」，配错立刻变红。
 
 ### Android 库路径模型（为什么不直接把 SAF URI 丢给上游代码）
 
