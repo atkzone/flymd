@@ -181,13 +181,17 @@ export type PushResult = {
  *
  * `full=true` 表示这批是全量快照 → 后端删除名单外的条目。**只有遍历真的完整才能置 true**，
  * 否则会把没遍历到的文件从索引里删掉（搜索静默丢结果）。
+ *
+ * `docs=[] && full=true` 是合法且必要的一种：库被清空时用它把索引清零
+ * （空数组 + 非 full 是没有意义的空转，照旧返回 null）。
  */
 export async function forkPushDocs(
   root: string,
   docs: PushDocInput[],
   full = false,
 ): Promise<PushResult | null> {
-  if (!root || !Array.isArray(docs) || docs.length === 0) return null
+  if (!root || !Array.isArray(docs)) return null
+  if (docs.length === 0 && !full) return null
   const r = await call<{
     added: number
     updated: number
@@ -230,4 +234,48 @@ export async function forkForget(root: string): Promise<boolean | null> {
   if (!root) return null
   const r = await call<{ removed: string[] }>('search.forget', { root })
   return r ? true : null
+}
+
+/**
+ * 精确删掉索引里的若干条目（相对库根路径）。返回真正删掉的条数。
+ *
+ * 用于「文件被外部删掉了」—— 比全量重建便宜得多，也不受 MAX_DOCS 截断影响。
+ * 老版本后端没有这个方法 → 返回 null，调用方回退到全量重建。
+ */
+export async function forkDropDocs(
+  root: string,
+  relPaths: string[],
+): Promise<{ dropped: number; missing: number; docCount: number } | null> {
+  if (!root || !Array.isArray(relPaths) || relPaths.length === 0) return null
+  const r = await call<{ dropped: number; missing: number; doc_count: number }>('search.drop', {
+    root,
+    paths: relPaths,
+  })
+  if (!r) return null
+  return {
+    dropped: r.dropped || 0,
+    missing: r.missing || 0,
+    docCount: r.doc_count || 0,
+  }
+}
+
+/**
+ * 清理过期（久未访问）的索引库文件。保留当前库与进程里还开着的库。
+ * `dryRun` 只报告不删 —— 设置页里可以先给用户看一眼占用。
+ */
+export async function forkSweepDb(
+  root: string,
+  opts: { keepDays?: number; dryRun?: boolean } = {},
+): Promise<{ removed: string[]; kept: number; freedBytes: number } | null> {
+  const r = await call<{ removed: string[]; kept: number; freed_bytes: number }>('search.sweep', {
+    root,
+    keep_days: opts.keepDays ?? 30,
+    dry_run: !!opts.dryRun,
+  })
+  if (!r) return null
+  return {
+    removed: Array.isArray(r.removed) ? r.removed : [],
+    kept: r.kept || 0,
+    freedBytes: r.freed_bytes || 0,
+  }
 }

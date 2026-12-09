@@ -14,20 +14,27 @@
 //    否则换库瞬间会把整个库当「新增」全推一遍。
 // 2. **自己写入不重复上报**：fsBridge 写盘后 indexAutoSync 已经推过这一条，
 //    轮询再发现一次 change 就是白跑（正文重新读 + 重推），给最近自己写过的路径一个宽限期。
-// 3. **删除必须走全量重建**：后端没有「删单条」接口，只有 `full=true` 快照会清掉名单外条目。
+// 3. **删除要走精确删条目**：后端 `search.drop` 逐条删，比整树重建便宜得多，
+//    也不受 MAX_DOCS 截断影响（超过 5000 篇的库，全量重建永远发不了 full 快照 ⇒ 删不掉）。
+//    条目太多（>MAX_DROP）或后端不支持时才回退全量重建。
 // 4. 任何失败都静默：读不到就当没变化，保留旧快照，下一轮再试。轮询把 App 弄崩是灾难。
+//
+// 额外一条：**目录读失败的那一轮整轮跳过**。只读到一半的名单会把「没读到的」当成「已删除」，
+// 一次 SAF 抽风就能把索引清掉半个库 —— 宁可晚 30 秒发现变化。
 
 import { getActiveLibraryRoot } from '../utils/library'
 import { isContentUri } from '../core/androidUri'
-import { listAllFiles } from '../core/libraryFs'
+import { scanAllFiles, type LibScan } from './libraryScan'
 import { FORK_FS_WRITTEN, type ForkFsWrittenDetail } from '../core/fsWriteNotify'
 import fileTree from '../fileTree'
-import { pushOneDoc, warmPushedIndex } from './pushedIndex'
+import { dropDocs, pushOneDoc, warmPushedIndex } from './pushedIndex'
 
 /** 前台轮询间隔。30s ≈ 4000 文件的库每次 1.5~2s 的遍历开销，能接受 */
 export const POLL_INTERVAL_MS = 30_000
 /** 单轮内「逐个重推」的上限；超过就直接全量重建（逐条读正文比整树扫更贵） */
 export const MAX_INCREMENTAL = 20
+/** 单轮内「逐条删」的上限；超过就走全量重建（一次删上百条时事务反而更快，也顺带重读正文） */
+export const MAX_DROP = 200
 /** 自己写过这条之后，这段时间内轮询看到了也不上报（等 indexAutoSync 那边收尾） */
 export const SELF_WRITE_GRACE_MS = 5_000
 
@@ -97,15 +104,19 @@ export function diffIsEmpty(diff: SnapshotDiff): boolean {
 }
 
 export type PollDeps = {
-  listTree: (root: string) => Promise<SnapshotEntry[]>
+  /** 列库；可只返回名单，也可返回带 `dirErrors` 的 scan 结果（后者才有可信度判断） */
+  listTree: (root: string) => Promise<SnapshotEntry[] | LibScan>
   /** 推单条（新增 / 改过） */
   pushOne: (root: string, path: string) => Promise<unknown> | unknown
-  /** 全量重建（删除，或本轮变更太多） */
+  /** 精确删条目（删除）；缺省或返回负数时回退 rebuild */
+  drop?: (root: string, paths: string[]) => Promise<number> | number
+  /** 全量重建（本轮变更/删除太多，或后端不支持 drop） */
   rebuild: (root: string) => Promise<unknown> | unknown
   /** 发现了真实变化后刷一次文件树（可选；失败不影响索引） */
   refreshTree?: () => Promise<unknown> | unknown
   now?: () => number
   maxIncremental?: number
+  maxDrop?: number
   selfWriteGraceMs?: number
   log?: (msg: string, err?: unknown) => void
 }
@@ -124,6 +135,7 @@ export type LibraryPoller = {
 export function createLibraryPoller(deps: PollDeps): LibraryPoller {
   const now = deps.now ?? (() => Date.now())
   const maxIncremental = deps.maxIncremental ?? MAX_INCREMENTAL
+  const maxDrop = deps.maxDrop ?? MAX_DROP
   const graceMs = deps.selfWriteGraceMs ?? SELF_WRITE_GRACE_MS
   const log = deps.log ?? ((msg, err) => console.warn(msg, err))
 
@@ -159,15 +171,25 @@ export function createLibraryPoller(deps: PollDeps): LibraryPoller {
       return null
     }
 
-    let entries: SnapshotEntry[]
+    let listed: SnapshotEntry[] | LibraryScan
     try {
-      entries = await deps.listTree(nextRoot)
+      listed = await deps.listTree(nextRoot)
     } catch (err) {
       // 读失败：保留旧基线，下一轮再比。绝不能当成「文件全没了」
       log('[libraryPoll] 读库失败，跳过这一轮:', err)
       return null
     }
+    if (!listed) return null
+
+    const entries: SnapshotEntry[] = Array.isArray(listed) ? listed : listed.entries
+    const dirErrors = Array.isArray(listed) ? 0 : Number(listed.dirErrors) || 0
     if (!Array.isArray(entries)) return null
+    if (dirErrors > 0) {
+      // 只读到一半：名单残缺，diff 会把没读到的目录当成「全删了」。
+      // 保留旧基线、整轮跳过，下一轮再试 —— 晚一次发现变化远好于清掉半个索引。
+      log(`[libraryPoll] ${dirErrors} 个目录读失败，跳过这一轮（保留旧基线）`)
+      return null
+    }
 
     const next = buildSnapshot(entries)
 
@@ -192,10 +214,26 @@ export function createLibraryPoller(deps: PollDeps): LibraryPoller {
 
     const incremental = diff.added.length + diff.changed.length
     try {
-      if (diff.removed.length > 0 || incremental > maxIncremental) {
-        // 删除只能靠 full 快照清；变更太多时逐条读正文比重建还慢
+      // 变更或删除太多：一次全量重读比重建后就地改更省 —— 反正 rebuild 会重读一遍全树
+      if (incremental > maxIncremental || diff.removed.length > maxDrop) {
         await deps.rebuild(nextRoot)
       } else {
+        if (diff.removed.length > 0) {
+          // 删除优先走精确删条目：一次 SQL DELETE，不用整树重读正文。
+          // 后端是老版本（没有 search.drop）时 dropped<0 → 回退全量重建。
+          let dropped = -1
+          if (deps.drop) {
+            try {
+              dropped = await deps.drop(nextRoot, diff.removed)
+            } catch (err) {
+              log('[libraryPoll] 精确删条目失败，回退全量重建:', err)
+              dropped = -1
+            }
+          }
+          if (!(dropped >= 0)) {
+            await deps.rebuild(nextRoot)
+          }
+        }
         for (const p of [...diff.added, ...diff.changed]) {
           await deps.pushOne(nextRoot, p)
         }
@@ -266,10 +304,12 @@ export function initLibraryPoller(env: PollerEnv = {}): () => void {
 
   const poller = createLibraryPoller({
     ...env.deps,
-    // fresh：轮询的全部意义就是「看见外部改动」，吃 SAF 目录缓存等于永远看旧快照
-    listTree: (root) => listAllFiles(root, 10, { fresh: true }),
+    // fresh：轮询的全部意义就是「看见外部改动」，吃 SAF 目录缓存等于永远看旧快照。
+    // scanAllFiles：带回 dirErrors —— 只读到一半的名单必须整轮跳过，否则会误删条目。
+    listTree: (root) => scanAllFiles(root, 10, { fresh: true }),
     pushOne: (root, path) => pushOneDoc(root, path),
-    // 删除与大批变更都重建；force 是为了跳过 5 分钟成败缓存
+    drop: (root, paths) => dropDocs(root, paths),
+    // 删除与大批变更都重建；force 是为了跳过 5 分钟成败缓存（空库清空也靠它）
     rebuild: (root) => warmPushedIndex(root, { force: true }),
     refreshTree: () => fileTree.refresh(),
   })

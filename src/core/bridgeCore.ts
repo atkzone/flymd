@@ -32,6 +32,13 @@ export type DirEntryLike = {
   isDirectory: boolean
   isFile: boolean
   isSymlink: boolean
+  /**
+   * 目录列表自带的元数据（SAF 的 `listDir` 本来就有，plugin-fs 也有）：
+   * 外部改动轮询全靠它比 (size, mtimeMs) —— 没有这两个字段，扫描就只能看出
+   * 「新增 / 删除」，**内容改动永远发现不了**（每轮快照都是 0/0，diff 恒空）。
+   */
+  size?: number
+  mtimeMs?: number
 }
 
 export type FileInfoLike = {
@@ -176,6 +183,9 @@ export function createFsBridge(deps: { saf: SafCaller; desktop: DesktopFs }) {
       isDirectory: e.isDir,
       isFile: !e.isDir,
       isSymlink: false,
+      // listDir 已经带了 size/lastModified，白白丢掉会让轮询失去「内容有没有改」的判据
+      size: e.size ?? 0,
+      mtimeMs: e.mtimeMs ?? 0,
     }))
   }
 

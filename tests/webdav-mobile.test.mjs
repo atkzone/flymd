@@ -353,16 +353,17 @@ test('listAllFiles 不带 opts 时不许顺手塞 fresh（普通浏览要利用�
 
 test('轮询与索引预热都真的传了 fresh', () => {
   const poll = read('src/fork/libraryPoll.ts')
+  // 轮询走 scanAllFiles（带回 dirErrors 判断名单是否可信），fresh 仍然必须传
   assert.match(
     poll,
-    /listTree:\s*\(root\)\s*=>\s*listAllFiles\(root,\s*10,\s*\{\s*fresh:\s*true\s*\}\)/,
+    /listTree:\s*\(root\)\s*=>\s*scanAllFiles\(root,\s*10,\s*\{\s*fresh:\s*true\s*\}\)/,
     '外部改动轮询没传 fresh —— SAF 目录缓存会让它永远看到同一份旧快照'
   )
 
   const pushed = read('src/fork/pushedIndex.ts')
   assert.match(
     pushed,
-    /listAllFiles\(root,\s*10,\s*\{\s*fresh:\s*true\s*\}\)/,
+    /scanAllFiles\(root,\s*10,\s*\{\s*fresh:\s*true\s*\}\)/,
     '索引预热没传 fresh —— 建索引会漏掉缓存之后新增/删除的文件'
   )
 })

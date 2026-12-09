@@ -70,6 +70,7 @@ import { initSpeechTranscribeFeature } from './extensions/speechTranscribe'
 import { initAsrNoteFeature } from './extensions/asrNote'
 // 平台适配层（Android 支持）
 import { initPlatformIntegration, mobileSaveFile, isMobilePlatform } from './platform-integration'
+import { initIndexSweep } from './fork/indexSweep'
 import { createImageUploader } from './core/imageUpload'
 import { resolveImageTarget } from './core/imageTarget'
 import { hasDownloadableMarkdownImages, rewriteHtmlImagesByDownload, rewriteMarkdownImagesByDownload } from './core/htmlPasteImages'
@@ -1707,6 +1708,8 @@ performance.mark('flymd-dom-ready')
 
 // 初始化平台适配（Android 支持）
 initPlatformIntegration().catch((e) => console.error('[Platform] Initialization failed:', e))
+// 索引库文件过期清理（延迟 20s 跑，两端都要；换过的库会各留一份 db）
+initIndexSweep()
 // 初始化平台类（用于 CSS 平台适配，Windows 显示窗口控制按钮）
 try { initPlatformClass() } catch {}
 // Windows 透明窗口拖动残影/白条兜底

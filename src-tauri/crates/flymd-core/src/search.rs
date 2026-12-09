@@ -686,12 +686,17 @@ impl Index {
         Ok(stats)
     }
 
-    /// 单文件移除
-    pub fn forget(&mut self, rel_path: String) -> Result<bool, String> {        let id: Option<i64> = self
+    /// 单文件移除（rel 先归一：`a\b.md` 与 `a/b.md` 必须是同一条，否则删不掉变幽灵）
+    pub fn forget(&mut self, rel_path: String) -> Result<bool, String> {
+        let rel = norm_rel(&rel_path);
+        if rel.is_empty() {
+            return Ok(false);
+        }
+        let id: Option<i64> = self
             .conn
             .query_row(
                 "SELECT id FROM files WHERE rel_path = ?1",
-                params![rel_path],
+                params![rel],
                 |r| r.get::<_, i64>(0),
             )
             .ok();
@@ -703,6 +708,50 @@ impl Index {
             let _ = self.conn.execute("DELETE FROM fts WHERE rowid = ?1", params![id]);
         }
         Ok(true)
+    }
+
+    /// 批量移除（一个事务）：返回 (真正删掉的条数, 索引里本来就没有的条数)。
+    ///
+    /// 幽灵条目清理走这条：轮询发现 N 个文件被删时逐条 `forget` 就是 N 次自动提交，
+    /// 手机上每次一个 fsync；一个事务把 N 次合并成一次。缺失条目不算错误 ——
+    /// 「本来就不在」和「删成功」对调用方是同一件事：现在索引里没有它了。
+    pub fn forget_many(&mut self, rel_paths: Vec<String>) -> Result<(usize, usize), String> {
+        let mut dropped = 0usize;
+        let mut missing = 0usize;
+        let rels: Vec<String> = rel_paths
+            .iter()
+            .map(|s| norm_rel(s))
+            .filter(|s| !s.is_empty())
+            .collect();
+        if rels.is_empty() {
+            return Ok((0, 0));
+        }
+        let tx = self
+            .conn
+            .transaction()
+            .map_err(|e| format!("开启事务失败: {e}"))?;
+        for rel in rels {
+            let id: Option<i64> = tx
+                .query_row(
+                    "SELECT id FROM files WHERE rel_path = ?1",
+                    params![rel],
+                    |r| r.get::<_, i64>(0),
+                )
+                .ok();
+            match id {
+                Some(id) => {
+                    tx.execute("DELETE FROM files WHERE id = ?1", params![id])
+                        .map_err(|e| format!("删除条目失败 {rel}: {e}"))?;
+                    if self.fts {
+                        let _ = tx.execute("DELETE FROM fts WHERE rowid = ?1", params![id]);
+                    }
+                    dropped += 1;
+                }
+                None => missing += 1,
+            }
+        }
+        tx.commit().map_err(|e| format!("提交删除事务失败: {e}"))?;
+        Ok((dropped, missing))
     }
 
     /// 列出已建索引的全部文档（按相对路径排序）。
@@ -1164,6 +1213,54 @@ mod tests {
             "删掉的条目不能残留在全文索引里"
         );
         assert_eq!(ix.search("keep", Mode::Path, 10).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn forget_many_drops_in_one_transaction_and_reports_missing() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        ix.push_batch(
+            vec![
+                doc("a.md", 1, 1, Some("甲")),
+                doc("sub/b.md", 2, 2, Some("乙")),
+                doc("keep.md", 3, 3, Some("丙")),
+            ],
+            true,
+        )
+        .unwrap();
+        assert_eq!(ix.status().doc_count, 3);
+
+        // 故意混入各种写法 + 一条本来就不存在的：
+        // 归一不了就会「报成功但条目还在」，那正是幽灵条目的成因。
+        let (dropped, missing) = ix
+            .forget_many(vec![
+                "a.md".into(),
+                "\\sub\\b.md".into(),
+                "never-there.md".into(),
+                "   ".into(),
+            ])
+            .unwrap();
+        assert_eq!((dropped, missing), (2, 1), "空路径既不算删掉也不算缺失");
+        assert_eq!(ix.status().doc_count, 1, "只剩 keep.md");
+
+        // 全文索引必须同步清掉，否则搜得到点不开
+        assert!(ix.search("甲", Mode::Content, 10).unwrap().is_empty());
+        assert!(ix.search("乙", Mode::Content, 10).unwrap().is_empty());
+        assert_eq!(ix.search("丙", Mode::Content, 10).unwrap().len(), 1);
+
+        // 空列表是合法的 no-op
+        assert_eq!(ix.forget_many(vec![]).unwrap(), (0, 0));
+    }
+
+    #[test]
+    fn forget_normalizes_before_lookup() {
+        let mut ix = Index::open_in_memory(SAF_ROOT).unwrap();
+        ix.push_batch(vec![doc("dir/note.md", 1, 1, Some("正文"))], true)
+            .unwrap();
+        // 前端从绝对路径剥出来的 rel 可能是反斜杠写法
+        assert_eq!(ix.forget(r"dir\note.md".to_string()).unwrap(), true);
+        assert_eq!(ix.status().doc_count, 0);
+        // 再删一次：已经没了，返回 false 而不是报错
+        assert_eq!(ix.forget("dir/note.md".to_string()).unwrap(), false);
     }
 
     #[test]

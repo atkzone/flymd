@@ -26,10 +26,14 @@ function loadPoll(overrides = {}) {
   const stubs = {
     '../utils/library': { getActiveLibraryRoot: async () => null },
     '../core/androidUri': { isContentUri: (p) => String(p).startsWith('content://') },
-    '../core/libraryFs': { listAllFiles: async () => [] },
+    './libraryScan': { scanAllFiles: async () => ({ entries: [], dirErrors: 0 }) },
     '../core/fsWriteNotify': { FORK_FS_WRITTEN: 'fork:fs-written' },
     '../fileTree': { default: { refresh: async () => {} } },
-    './pushedIndex': { pushOneDoc: async () => true, warmPushedIndex: async () => true },
+    './pushedIndex': {
+      pushOneDoc: async () => true,
+      warmPushedIndex: async () => true,
+      dropDocs: async () => 1,
+    },
     ...overrides,
   }
 
@@ -65,17 +69,26 @@ const plain = (v) => JSON.parse(JSON.stringify(v))
 function makeHarness(opts = {}) {
   let files = opts.files ?? [f('a.md'), f('b.md')]
   let listError = null
+  let listScan = null
   let clock = 1000
-  const calls = { list: [], push: [], rebuild: [], refresh: 0 }
+  const calls = { list: [], push: [], rebuild: [], drop: [], refresh: 0 }
+  const dropResult = opts.dropResult ?? null
 
   const poller = loadPoll().createLibraryPoller({
     listTree: async (root) => {
       calls.list.push(root)
       if (listError) throw listError
+      if (listScan) return listScan
       return files
     },
     pushOne: async (root, path) => {
       calls.push.push(path)
+    },
+    drop: async (root, paths) => {
+      calls.drop.push({ root, paths: [...paths] })
+      if (dropResult === 'fail') throw new Error('后端不认 search.drop')
+      if (dropResult === 'unsupported') return -1
+      return paths.length
     },
     rebuild: async (root) => {
       calls.rebuild.push(root)
@@ -85,14 +98,18 @@ function makeHarness(opts = {}) {
     },
     now: () => clock,
     maxIncremental: opts.maxIncremental ?? 20,
+    maxDrop: opts.maxDrop ?? 200,
     selfWriteGraceMs: opts.graceMs ?? 5000,
     log: () => {},
+    // 老版本后端（没有 drop）的装配形态
+    ...(opts.noDrop ? { drop: undefined } : {}),
   })
 
   return {
     poller,
     calls,
     setFiles: (next) => { files = next },
+    setScan: (next) => { listScan = next },
     failList: (err) => { listError = err },
     advance: (ms) => { clock += ms },
   }
@@ -187,7 +204,7 @@ test('新增 + 改过：逐条重推，并刷一次文件树', async () => {
   assert.equal(h.calls.refresh, 1)
 })
 
-test('删除：走后端全量重建（没有删单条接口）', async () => {
+test('删除：走 search.drop 精确删条目，不做全量重建', async () => {
   const h = makeHarness({ files: [f('a.md'), f('b.md')] })
   await h.poller.tick(TREE_A)
 
@@ -195,9 +212,84 @@ test('删除：走后端全量重建（没有删单条接口）', async () => {
   const diff = plain(await h.poller.tick(TREE_A))
 
   assert.deepEqual(diff.removed, [f('b.md').path])
-  assert.deepEqual(h.calls.rebuild, [TREE_A])
+  assert.deepEqual(h.calls.drop, [{ root: TREE_A, paths: [f('b.md').path] }])
+  assert.deepEqual(h.calls.rebuild, [], '删一条就整树重建，5000 篇的库要几分钟')
   assert.deepEqual(h.calls.push, [], '删除不能靠逐条 push —— 那只会把幽灵条目再写一遍')
   assert.equal(h.calls.refresh, 1)
+})
+
+test('删除：后端不支持 drop（返回 -1）时回退全量重建', async () => {
+  const h = makeHarness({ files: [f('a.md'), f('b.md')], dropResult: 'unsupported' })
+  await h.poller.tick(TREE_A)
+
+  h.setFiles([f('a.md')])
+  await h.poller.tick(TREE_A)
+
+  assert.equal(h.calls.drop.length, 1, '先试过精确删')
+  assert.deepEqual(h.calls.rebuild, [TREE_A], '不支持就必须回退，否则幽灵条目永远清不掉')
+})
+
+test('删除：drop 抛错也回退重建（失败不能静默丢删除）', async () => {
+  const h = makeHarness({ files: [f('a.md'), f('b.md')], dropResult: 'fail' })
+  await h.poller.tick(TREE_A)
+
+  h.setFiles([f('a.md')])
+  await h.poller.tick(TREE_A)
+
+  assert.deepEqual(h.calls.rebuild, [TREE_A])
+})
+
+test('删除：装配里没有 drop（老版本）直接走重建', async () => {
+  const h = makeHarness({ files: [f('a.md'), f('b.md')], noDrop: true })
+  await h.poller.tick(TREE_A)
+
+  h.setFiles([f('a.md')])
+  await h.poller.tick(TREE_A)
+
+  assert.deepEqual(h.calls.drop, [])
+  assert.deepEqual(h.calls.rebuild, [TREE_A])
+})
+
+test('删除过多：超过 maxDrop 直接重建（一次删上百条时事务重建更省）', async () => {
+  const many = Array.from({ length: 5 }, (_, i) => f(`f${i}.md`))
+  const h = makeHarness({ files: many, maxDrop: 2 })
+  await h.poller.tick(TREE_A)
+
+  h.setFiles([f('f0.md')])
+  await h.poller.tick(TREE_A)
+
+  assert.deepEqual(h.calls.drop, [], '超过阈值就别逐条删了')
+  assert.deepEqual(h.calls.rebuild, [TREE_A])
+})
+
+test('删除 + 少量新增：先删后推，两条路各走各的', async () => {
+  const h = makeHarness({ files: [f('a.md'), f('b.md')] })
+  await h.poller.tick(TREE_A)
+
+  h.setFiles([f('a.md'), f('c.md')])
+  const diff = plain(await h.poller.tick(TREE_A))
+
+  assert.deepEqual(diff.removed, [f('b.md').path])
+  assert.deepEqual(diff.added, [f('c.md').path])
+  assert.deepEqual(h.calls.drop, [{ root: TREE_A, paths: [f('b.md').path] }])
+  assert.deepEqual(h.calls.push, [f('c.md').path])
+})
+
+test('目录读失败：整轮跳过、保留基线（残缺名单不能当删除）', async () => {
+  const h = makeHarness({ files: [f('a.md'), f('b.md')] })
+  await h.poller.tick(TREE_A)
+
+  // 只读到 a.md，且有 1 个目录读失败 ⇒ 绝不能把 b.md 当删除
+  h.setScan({ entries: [f('a.md')], dirErrors: 1 })
+  assert.equal(await h.poller.tick(TREE_A), null)
+  assert.deepEqual(h.calls.drop, [])
+  assert.deepEqual(h.calls.rebuild, [], '读失败触发重建 = 空名单把索引清空')
+  assert.equal(h.poller.peek().size, 2, '基线必须留着')
+
+  // 下一轮恢复正常：b.md 仍然在，不该被当成新增
+  h.setScan(null)
+  h.setFiles([f('a.md'), f('b.md')])
+  assert.deepEqual(plain(await h.poller.tick(TREE_A)), { added: [], changed: [], removed: [] })
 })
 
 test('变更过多：不逐条推，直接全量重建', async () => {

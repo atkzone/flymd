@@ -88,23 +88,31 @@ function makeHarness(opts = {}) {
   }
 
   const libraryFs = {
-    async listAllFiles() {
+    // 建索引走 fork 自己的 scanAllFiles：它带回 dirErrors（「名单是否可信」的唯一信号）
+    async scanAllFiles() {
       listCalls += 1
-      return opts.entries || []
+      if (opts.listFail) throw new Error('读目录直接炸')
+      return { entries: opts.entries || [], dirErrors: opts.dirErrors || 0 }
     },
   }
 
+  const drops = []
   const forkApi = {
     async forkPushDocs(root, docs, full) {
       pushes.push({ root, docs: plain(docs), full })
       if (pushFail) return null
       return { added: docs.length, updated: 0, unchanged: 0, removed: 0, docCount: docs.length, truncated: false }
     },
+    async forkDropDocs(root, rels) {
+      drops.push({ root, rels: plain(rels) })
+      if (opts.dropFail) return null
+      return { dropped: rels.length, missing: 0, docCount: 0 }
+    },
   }
 
   const mod = loadTs('src/fork/pushedIndex.ts', {
     '../core/fsBridge': fsBridge,
-    '../core/libraryFs': libraryFs,
+    './libraryScan': libraryFs,
     '../core/androidUri': androidUri,
     './forkApi': forkApi,
     // PDF 正文抽取：默认抽不出内容（等价于坏 PDF），用例按需覆盖
@@ -115,6 +123,7 @@ function makeHarness(opts = {}) {
     mod,
     files,
     pushes,
+    drops,
     statCalls,
     readCalls,
     readFileCalls,
@@ -278,11 +287,34 @@ test('warmPushedIndex: 成功后再调用不重复遍历（结果被缓存）', 
   assert.equal(h.listCalls, 1)
 })
 
-test('warmPushedIndex: 遍历为空 / 推送失败都静默返回 false（调用方回退全树扫描）', async () => {
+test('warmPushedIndex: 真空库发一次空全量快照（否则删光的文件永远是幽灵条目）', async () => {
   const empty = makeHarness({ entries: [] })
-  assert.equal(await empty.mod.warmPushedIndex(TREE), false)
-  assert.equal(empty.pushes.length, 0)
+  // 之前这里是「空就跑」：库被清空后索引永远不清，搜索命中点不开的条目且永不自愈
+  assert.equal(await empty.mod.warmPushedIndex(TREE), true)
+  assert.equal(empty.pushes.length, 1)
+  assert.equal(empty.pushes[0].full, true, '空库只能靠 full 快照清条目')
+  assert.deepEqual(empty.pushes[0].docs, [], '零篇也要真发一次（forkPushDocs 允许 docs=[] + full）')
+})
 
+test('warmPushedIndex: 有目录读失败时绝不发全量快照（读不到 ≠ 已删除）', async () => {
+  // 空名单 + 读失败：分不清「库空了」和「库读不出来」，一个字都不能删
+  const blind = makeHarness({ entries: [], dirErrors: 2 })
+  assert.equal(await blind.mod.warmPushedIndex(TREE), false)
+  assert.equal(blind.pushes.length, 0, '读失败时绝不能发空全量快照把索引清空')
+
+  // 读到一半：剩下的照常增量推，但不能发 full（否则没读到的子树被当删除）
+  const partial = makeHarness({
+    entries: [entry('a.md', 'a.md')],
+    files: { [`${TREE}/a.md`]: { text: '正文' } },
+    dirErrors: 1,
+  })
+  assert.equal(await partial.mod.warmPushedIndex(TREE), true)
+  assert.equal(partial.pushes.length, 1)
+  assert.equal(partial.pushes[0].full, false, '残缺名单不能当全量快照')
+  assert.equal(partial.pushes[0].docs.length, 1, '能读到的那条仍然要进索引')
+})
+
+test('warmPushedIndex: 推送失败静默返回 false（调用方回退全树扫描）', async () => {
   const failing = makeHarness({
     entries: [entry('a.md', 'a.md')],
     files: { [`${TREE}/a.md`]: { text: 'x' } },
@@ -292,15 +324,70 @@ test('warmPushedIndex: 遍历为空 / 推送失败都静默返回 false（调用
 })
 
 test('warmPushedIndex: 遍历抛错也不冒到调用方', async () => {
-  const h = makeHarness({ entries: [] })
-  const mod = h.mod
-  const realList = mod.collectDocs
-  mod.collectDocs = () => {
-    throw new Error('boom')
-  }
-  await assert.doesNotReject(() => mod.warmPushedIndex(TREE))
-  assert.equal(await mod.warmPushedIndex(TREE), false)
-  mod.collectDocs = realList
+  // 真让「列目录」抛：替换模块导出的 collectDocs 是无效变异（模块内部直接引用局部函数），
+  // 那样写出来的用例其实从没跑到过抛错分支。
+  const h = makeHarness({ listFail: true })
+  await assert.doesNotReject(() => h.mod.warmPushedIndex(TREE))
+  assert.equal(await h.mod.warmPushedIndex(TREE), false)
+  assert.equal(h.pushes.length, 0)
+})
+
+// ---------------- dropDocs（精确删条目） ----------------
+
+test('dropDocs: 绝对路径转成相对库根路径，调 search.drop', async () => {
+  const h = makeHarness()
+  const n = await h.mod.dropDocs(TREE, [`${TREE}/a/b.md`, `${TREE}/c.pdf`])
+  assert.equal(n, 2)
+  assert.equal(h.drops.length, 1)
+  assert.equal(h.drops[0].root, TREE)
+  assert.deepEqual(h.drops[0].rels, ['a/b.md', 'c.pdf'])
+})
+
+test('dropDocs: 树外路径被丢弃（不能把别的树里的同名文件删掉）', async () => {
+  const h = makeHarness()
+  const other = 'content://provider/tree/primary%3AOther/x.md'
+  const n = await h.mod.dropDocs(TREE, [other, `${TREE}/y.md`])
+  assert.equal(n, 1)
+  assert.equal(h.drops.length, 1)
+  assert.deepEqual(h.drops[0].rels, ['y.md'], '只有真在本库下的那条能进删除名单')
+
+  // 全部树外 → 空操作，不该打后端
+  const only = makeHarness()
+  assert.equal(await only.mod.dropDocs(TREE, [other]), 0)
+  assert.equal(only.drops.length, 0)
+})
+
+test('dropDocs: 后端不支持（null）返回 -1，调用方据此回退重建', async () => {
+  const h = makeHarness({ dropFail: true })
+  assert.equal(await h.mod.dropDocs(TREE, [`${TREE}/a.md`]), -1)
+  // 空列表是合法 no-op，不该打后端
+  const empty = makeHarness()
+  assert.equal(await empty.mod.dropDocs(TREE, []), 0)
+  assert.equal(empty.drops.length, 0)
+})
+
+// ---------------- collectDocs 的 IPC 收敛 ----------------
+
+test('collectDocs: 条目自带 size/mtime 时不再逐个 stat', async () => {
+  const h = makeHarness({
+    files: { [`${TREE}/a.md`]: { text: '正文', size: 12, mtime: 5000 } },
+  })
+  const got = await h.mod.collectDocs(TREE, [
+    { name: 'a.md', path: `${TREE}/a.md`, isDir: false, size: 12, mtimeMs: 5000 },
+  ])
+  assert.deepEqual(plain(got.docs), [{ relPath: 'a.md', size: 12, mtimeMs: 5000, body: '正文' }])
+  assert.deepEqual(h.statCalls, [], '目录列表已经给了元数据，4000 文件能省 4000 次跨桥调用')
+})
+
+test('collectDocs: mtime 缺省时回退 stat（旧桥 / 缺字段仍要正确）', async () => {
+  const h = makeHarness({
+    files: { [`${TREE}/a.md`]: { text: '正文', size: 12, mtime: 5000 } },
+  })
+  const got = await h.mod.collectDocs(TREE, [
+    { name: 'a.md', path: `${TREE}/a.md`, isDir: false, size: 12 },
+  ])
+  assert.equal(got.docs[0].mtimeMs, 5000)
+  assert.deepEqual(h.statCalls, [`${TREE}/a.md`])
 })
 
 // ---------------- pushOneDoc ----------------

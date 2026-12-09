@@ -12,6 +12,8 @@
 //! - `search.list`     { root, limit } → 索引里的全部文档（替代 listAllFiles 全树遍历）
 //! - `search.query`    { root, query, mode: path|content|both, limit } → 命中列表
 //! - `search.reindex`  { root, path } → 单文件增量（供未来 file watcher）
+//! - `search.drop`     { root, paths: [relPath] } → 精确删掉若干条目（幽灵条目清理）
+//! - `search.sweep`    { root, keep_days, dry_run } → 清理已过期（久未访问）的索引库文件
 //! - `search.forget`   { root } → 丢弃句柄并删除索引库文件
 //!
 //! 为什么走 spawn_blocking：SQLite 首建索引读盘，放在 UI 线程会卡窗口。
@@ -97,14 +99,17 @@ fn root_hash8(root: &str) -> String {
 }
 
 fn index_db_path(app: &tauri::AppHandle, root: &str) -> Result<PathBuf, String> {
+    Ok(fork_db_dir(app)?.join(format!("search-{}.db", root_hash8(root))))
+}
+
+/// 索引库文件所在目录（`app_local_data_dir/fork`）
+fn fork_db_dir(app: &tauri::AppHandle) -> Result<PathBuf, String> {
     use tauri::Manager;
     let base = app
         .path()
         .app_local_data_dir()
         .map_err(|e| format!("取 app_local_data_dir 失败: {e}"))?;
-    Ok(base
-        .join("fork")
-        .join(format!("search-{}.db", root_hash8(root))))
+    Ok(base.join("fork"))
 }
 
 /// 取（或建）指定 root 的索引句柄
@@ -164,6 +169,40 @@ fn payload_usize(payload: &Value, key: &str, default: usize) -> usize {
         .unwrap_or(default)
 }
 
+/// 相对路径归一：反斜杠转正斜杠、折叠重复斜杠、去掉首尾斜杠与 `./`。
+///
+/// 与 core 的 `norm_rel` 同规则。`search.drop` 必须先归一：前端从绝对路径剥出来的 rel
+/// 可能是 `a\b.md` 或 `/a//b.md`，不归一就成了「另一条条目」，删不掉 → 幽灵永远在。
+fn norm_rel_path(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut prev_slash = false;
+    for ch in s.trim().replace('\\', "/").chars() {
+        if ch == '/' {
+            if prev_slash {
+                continue;
+            }
+            prev_slash = true;
+        } else {
+            prev_slash = false;
+        }
+        out.push(ch);
+    }
+    let out = out.trim_start_matches('/').to_string();
+    out.strip_prefix("./").map(|s| s.to_string()).unwrap_or(out)
+}
+
+/// 过期索引库判定：久未访问（mtime 早于 keep_days）且不是正在用的库才删。
+///
+/// `keep_days` 由调用方给，这里兜底最小 1 天 —— 传 0 的语义是「全清」，
+/// 那会连另一个用户还没切换回去的库一起删掉，代价（下次全量重建）远大于收益。
+fn should_sweep_db(db_mtime_ms: u64, now_ms: u64, keep_days: u64, is_protected: bool) -> bool {
+    if is_protected {
+        return false;
+    }
+    let keep_ms = keep_days.max(1).saturating_mul(86_400_000);
+    now_ms.saturating_sub(db_mtime_ms) > keep_ms
+}
+
 fn to_json<T: serde::Serialize>(v: &T) -> Result<Value, String> {
     serde_json::to_value(v).map_err(|e| format!("序列化结果失败: {e}"))
 }
@@ -195,7 +234,8 @@ fn dispatch(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Val
             "full": option_env!("FLYMD_FULL_VERSION").unwrap_or(env!("CARGO_PKG_VERSION")),
             "methods": [
                 "ping", "search.status", "search.sync", "search.list",
-                "search.query", "search.push", "search.reindex", "search.forget"
+                "search.query", "search.push", "search.reindex", "search.drop",
+                "search.sweep", "search.forget"
             ],
         })),
 
@@ -281,6 +321,116 @@ fn dispatch(app: &tauri::AppHandle, method: &str, payload: &Value) -> Result<Val
                 );
             }
             with_index(app, &root, |ix| Ok(json!({ "updated": ix.reindex_one(&rel)? })))
+        }
+
+        "search.drop" => {
+            let root = payload_str(payload, "root");
+            let rels: Vec<String> = match payload.get("paths") {
+                Some(Value::Array(arr)) => arr
+                    .iter()
+                    .filter_map(|v| v.as_str())
+                    .map(norm_rel_path)
+                    .filter(|s| !s.is_empty())
+                    .collect(),
+                Some(Value::Null) | None => return Err("paths 必须是数组".to_string()),
+                Some(_) => return Err("paths 必须是数组".to_string()),
+            };
+            if rels.is_empty() {
+                return Ok(json!({ "dropped": 0, "missing": 0, "doc_count": 0 }));
+            }
+            with_index(app, &root, move |ix| {
+                let (dropped, missing) = ix.forget_many(rels)?;
+                Ok(json!({
+                    "dropped": dropped,
+                    "missing": missing,
+                    "doc_count": ix.status().doc_count,
+                }))
+            })
+        }
+
+        "search.sweep" => {
+            let root = payload_str(payload, "root");
+            let keep_days = payload_usize(payload, "keep_days", 30) as u64;
+            let dry = payload
+                .get("dry_run")
+                .and_then(|v| v.as_bool())
+                .unwrap_or(false);
+
+            let dir = fork_db_dir(app)?;
+            if !dir.is_dir() {
+                return Ok(json!({ "removed": [], "kept": 0, "freed_bytes": 0, "dry_run": dry }));
+            }
+
+            // 正在用的库一律不删：当前 root + 注册表里还持有句柄的全部 root。
+            // 删掉一个活着的句柄底下的文件，下一次查询就是「索引损坏」。
+            let mut protected: std::collections::HashSet<String> = std::collections::HashSet::new();
+            if !root.trim().is_empty() {
+                protected.insert(format!("search-{}.db", root_hash8(&root)));
+            }
+            if let Ok(reg) = registry().lock() {
+                for key in reg.indexes.keys() {
+                    protected.insert(format!("search-{}.db", root_hash8(key)));
+                }
+            }
+
+            let now_ms = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+
+            // 先按「库」聚合（主库 + -wal/-shm）：按文件删会留下孤儿 -wal，
+            // 主库重建时可被 SQLite 当作历史日志回放（等于把删掉的索引又装回去）。
+            let mut dbs: Vec<(String, u64, u64)> = Vec::new();
+            let rd = std::fs::read_dir(&dir).map_err(|e| format!("读索引目录失败: {e}"))?;
+            for ent in rd.flatten() {
+                let name = ent.file_name().to_string_lossy().to_string();
+                if !name.starts_with("search-") || !name.ends_with(".db") {
+                    continue;
+                }
+                let mut newest = 0u64;
+                let mut bytes = 0u64;
+                for suffix in ["", "-wal", "-shm"] {
+                    let p = dir.join(format!("{name}{suffix}"));
+                    if let Ok(md) = std::fs::metadata(&p) {
+                        bytes = bytes.saturating_add(md.len());
+                        if let Ok(t) = md.modified() {
+                            let ms = t
+                                .duration_since(std::time::UNIX_EPOCH)
+                                .map(|d| d.as_millis() as u64)
+                                .unwrap_or(0);
+                            newest = newest.max(ms);
+                        }
+                    }
+                }
+                dbs.push((name, newest, bytes));
+            }
+
+            let mut removed: Vec<String> = Vec::new();
+            let mut kept = 0usize;
+            let mut freed = 0u64;
+            for (name, mtime, bytes) in dbs {
+                if !should_sweep_db(mtime, now_ms, keep_days, protected.contains(&name)) {
+                    kept += 1;
+                    continue;
+                }
+                if !dry {
+                    for suffix in ["", "-wal", "-shm"] {
+                        let p = dir.join(format!("{name}{suffix}"));
+                        if p.exists() {
+                            let _ = std::fs::remove_file(&p);
+                        }
+                    }
+                }
+                removed.push(name);
+                freed = freed.saturating_add(bytes);
+            }
+            removed.sort();
+            Ok(json!({
+                "removed": removed,
+                "kept": kept,
+                "freed_bytes": freed,
+                "dry_run": dry,
+            }))
         }
 
         "search.forget" => {
@@ -381,5 +531,29 @@ mod tests {
         assert_eq!(payload_str(&p, "missing"), "");
         assert_eq!(payload_usize(&p, "limit", 30), 7);
         assert_eq!(payload_usize(&p, "missing", 30), 30);
+    }
+
+    #[test]
+    fn norm_rel_path_matches_core_rules() {
+        assert_eq!(norm_rel_path("a/b.md"), "a/b.md");
+        assert_eq!(norm_rel_path(r"a\b.md"), "a/b.md", "反斜杠要归一，否则删不掉");
+        assert_eq!(norm_rel_path("/a//b///c.md"), "a/b/c.md");
+        assert_eq!(norm_rel_path("./x.md"), "x.md");
+        assert_eq!(norm_rel_path("  spaced.md  "), "spaced.md");
+        assert_eq!(norm_rel_path("   "), "");
+    }
+
+    #[test]
+    fn sweep_protects_live_db_and_keeps_recent_ones() {
+        let day = 86_400_000u64;
+        let now = 100 * day;
+        assert!(!should_sweep_db(now - 90 * day, now, 30, true), "正在用的库哪怕是老古董也不能删");
+        assert!(should_sweep_db(now - 31 * day, now, 30, false), "超过 30 天没动过 → 清");
+        assert!(!should_sweep_db(now - 29 * day, now, 30, false), "29 天还在保留期内");
+        assert!(!should_sweep_db(now - 2 * day, now, 30, false));
+        // keep_days 传 0 不能变成「清空所有历史库」：兜底最小 1 天
+        assert!(!should_sweep_db(now - day / 2, now, 0, false), "半天没动过，兜底 1 天内不清");
+        assert!(should_sweep_db(now - 2 * day, now, 0, false), "2 天没动过就该清（兜底 1 天）");
+        assert!(should_sweep_db(now - 3 * day, now, 1, false), "1 天保留期之外 → 清");
     }
 }

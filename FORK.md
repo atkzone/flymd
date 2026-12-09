@@ -176,6 +176,8 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
 | `search.query` | `{root, query, mode, limit}` | 命中列表（`mode: path/content/both`） |
 | `search.reindex` | `{root, path}` | 单文件增量（供未来 watcher）；**非本地库会明确报错** |
 | `search.push` | `{root, docs:[{rel_path,size,mtime_ms,body?}], full}` | 推送式索引：`content://` 库由前端读好后推过来建索引 |
+| `search.drop` | `{root, paths:[rel_path]}` | 精确删条目（幽灵条目清理），返回 `{dropped, missing, doc_count}` |
+| `search.sweep` | `{root, keep_days=30, dry_run}` | 清理过期索引库文件，返回 `{removed, kept, freed_bytes}` |
 | `search.forget` | `{root}` | 删句柄 + 删索引库文件 |
 | `p2p.*` | — | **明确报"未实现"**，不假装成功 |
 
@@ -192,12 +194,33 @@ SAF 的 document id 是 provider 自造的不透明串，前端拼不出子文�
   ② 正文读不出来就不传 `body`（后端保留旧正文），绝不传空串。
   保存后由 `src/core/fsWriteNotify.ts` 广播、`src/fork/indexAutoSync.ts` 防抖后单条重推。
 - **外部改动感知（Android SAF）**：SAF 没有 inotify，别的 App 改了库里的笔记，
-  索引和文件树都不会动。`src/fork/libraryPoll.ts` 在前台每 30s 走一次 `listAllFiles`
+  索引和文件树都不会动。`src/fork/libraryPoll.ts` 在前台每 30s 走一次 `scanAllFiles`
   （`listDir` 自带 size + mtimeMs），和上一轮快照比 `(size, mtimeMs)`：
   - **首轮 / 换库只回填基线**，绝不把整库当「新增」刷一遍；
   - 自己刚写过的路径有 5s 宽限期（`indexAutoSync` 已经推过了，别重复读正文重推）；
-  - **删除只能走全量重建**（后端没有删单条接口），单轮变更 > 20 条也走重建；
-  - 读库失败静默并保留旧快照 —— 不能把「读不到」当成「文件全没了」。
+  - **删除走 `search.drop` 精确删条目**（一次 SQL DELETE，不重读正文）；单轮删除 > 200 条、
+    或后端不支持时才回退全量重建；单轮变更 > 20 条走重建；
+  - 读库失败静默并保留旧快照 —— 不能把「读不到」当成「文件全没了」；
+  - **有目录读失败时整轮跳过**（`scanAllFiles` 带回 `dirErrors`）：只读到一半的名单会把
+    没读到的子树当「已删除」，一次 SAF 抽风就能清掉半个索引。
+
+### 索引清理（幽灵条目 / 过期 db）
+
+「删掉的文件还搜得到、点开打不开」有两个成因，分别堵在两处：
+
+1. **空库不自愈**：库被清空 / 换成空目录时，`entries=[]` 曾经直接 return false，
+   索引里的条目永远不会被删。现在**真空库（`entries=[]` 且 `dirErrors=0`）发一次
+   `docs=[] full=true`** 把索引清零；读失败的空名单绝不发（否则一次权限丢失就清空索引）。
+2. **超大库删不掉**：`full=true` 只在遍历完整时发，而遍历超过 `MAX_DOCS`（5000）会被截断 ⇒
+   5000 篇以上的库永远发不了全量快照。现在删除改走 `search.drop` 逐条精确删，与遍历上限无关；
+   后端 `Index::forget_many` 用一个事务合并 N 次删除（手机上 N 次 fsync → 1 次）。
+   相对路径在前后端各归一一次（`norm_rel` / `norm_rel_path`），`a\b.md` 与 `a/b.md` 必须同一条；
+   前端还做**严格前缀校验**（`strictRelUnder`）—— 剥不出库根前缀就丢掉，绝不按 basename 凑。
+
+**过期 db 清理**：每个库一份 `search-<hash8>.db`，换库就多一份且永不再命中。
+`src/fork/indexSweep.ts` 在启动后延迟 20s 调一次 `search.sweep`（默认 30 天保留期），
+删除「久未访问且不是当前 / 在用库」的文件。安全边界在后端：`search.sweep` 会保护
+当前 root + 注册表里所有还持有句柄的 root；`keep_days` 兜底最小 1 天（传 0 不会变成全清）。
   重建走 `warmPushedIndex(root, { force: true })`，绕开 5 分钟成败缓存，否则删掉的文件永远是幽灵条目。
 - **降级契约**：前端任何失败（旧版本无命令 / 非本地路径 / 索引损坏）都返回 `null`，
   自动回退到上游原实现 —— 装了 fork 绝不能比原版更糟。
@@ -248,7 +271,8 @@ HTTP 仍走 `plugin-http`（动态 import 优先，裸 `fetch` 只作兜底）�
    - 签名走 `scripts/android/sign-apk.sh`（本机 debug keystore），正式发布需换自己的 release keystore；
    - 文件监听在 Android 上是 30s 轮询（非实时，且只在 App 前台跑）；
    - WebDAV 同步已能在 SAF 库上跑（fs 调用走桥），但**未在真机验证**过冲突/删除语义；
-4. **索引清理**：换库目录会各留一份 db，暂无过期清理。
+4. **索引清理**：幽灵条目清理与过期 db 清理已做（见上节）；仍缺一个「手动重建 / 清空索引」的
+   设置页入口，目前只在启动时自动扫过期库。
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
 6. **构建时间代价**：加了 `[lib]` 后 `flymd` crate 会编两遍（lib + bin），release+LTO 从 ~4.5min 涨到 ~15min。
    如果确定不做移动端，可以删掉 `[lib]` 段换来一半的构建时间。

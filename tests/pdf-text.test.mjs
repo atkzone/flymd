@@ -58,13 +58,17 @@ function loadPushed(overrides = {}) {
       readTextFile: async () => 'text body',
     },
     './pdfText': { extractPdfText: async () => 'pdf body' },
-    '../core/libraryFs': { listAllFiles: async () => [] },
+    './libraryScan': { scanAllFiles: async () => ({ entries: [], dirErrors: 0 }) },
     '../core/androidUri': {
       baseNameOf: (p) => String(p).split('/').pop(),
       relSegments: () => [],
+      treeBaseOf: () => null,
       trimSlashes: (p) => String(p).replace(/^\/+|\/+$/g, ''),
     },
-    './forkApi': { forkPushDocs: async () => ({ added: 1 }) },
+    './forkApi': {
+      forkPushDocs: async () => ({ added: 1 }),
+      forkDropDocs: async () => ({ dropped: 1, missing: 0, docCount: 0 }),
+    },
     ...overrides,
   }
   const exportsObj = {}
