@@ -151,3 +151,144 @@
     right: 16px;
   }
 }
+
+/* ==========================================================================
+   「最大化」= 收起左侧 ribbon（Android 没有窗口最大化这回事）
+   按钮由 fork/mobileLayout.ts 插到 #tabbar-row 最前面；桌面不显示。
+   ========================================================================== */
+
+.fork-max-btn {
+  display: none;
+}
+
+@media (max-width: 768px) {
+  .fork-max-btn {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 44px;
+    min-width: 44px;
+    height: 100%;
+    padding: 0;
+    border: none;
+    border-right: 1px solid var(--border);
+    background: transparent;
+    color: var(--fg);
+    opacity: 0.75;
+    cursor: pointer;
+    -webkit-app-region: no-drag;
+  }
+
+  .fork-max-btn svg {
+    width: 16px;
+    height: 16px;
+  }
+
+  .fork-max-btn.active {
+    opacity: 1;
+    color: var(--accent);
+    background: rgba(37, 99, 235, 0.12);
+  }
+
+  /* 收起侧边工具栏：正文直接吃满整屏 */
+  body.ribbon-hidden .ribbon {
+    display: none !important;
+  }
+}
+
+/* ==========================================================================
+   浮层内部：WebDAV 设置 / 扩展市场 / 主题 / 库设置
+   外层宽度已在上面压到 calc(100vw - 16px)，这里解决「框够宽但内容撑出去」：
+   单列表单、工具条换行、卡片刻度、输入框不再有 min-width 下限。
+   ========================================================================== */
+
+@media (max-width: 768px) {
+  /* 不让任何浮层出现横向滚动条 */
+  .upl-dialog,
+  .ext-dialog,
+  .theme-panel,
+  .lib-settings-dialog {
+    overflow-x: hidden;
+  }
+
+  /* WebDAV（.upl-* 是它复用的表单骨架） */
+  .upl-body {
+    padding: 12px 14px 16px;
+    max-height: calc(100dvh - 120px);
+  }
+
+  /* 130px 标签列在 360dp 下只剩 ~150px 给输入框，直接改成「标签在上、控件在下」 */
+  .upl-grid {
+    grid-template-columns: 1fr;
+    gap: 4px 0;
+  }
+
+  .upl-grid label {
+    margin-top: 8px;
+  }
+
+  .upl-grid input[type="text"],
+  .upl-grid input[type="password"],
+  .upl-grid input[type="url"],
+  .upl-grid input[type="number"],
+  .upl-grid select {
+    width: 100% !important;
+    min-width: 0 !important;
+    max-width: 100% !important;
+  }
+
+  .upl-inline-row {
+    flex-wrap: wrap;
+  }
+
+  .upl-inline-note {
+    white-space: normal;
+  }
+
+  .upl-actions {
+    flex-wrap: wrap;
+    gap: 8px;
+  }
+
+  .upl-actions button {
+    flex: 1 1 auto;
+    min-width: 0;
+  }
+
+  /* 扩展市场：三列卡片在 360dp 上每张不到 100px，改单列 */
+  .ext-header,
+  .upl-header {
+    padding: 12px 14px;
+  }
+
+  .ext-body {
+    padding: 12px 14px 16px;
+    max-height: calc(100dvh - 120px);
+  }
+
+  .ext-list {
+    grid-template-columns: 1fr;
+  }
+
+  .ext-item {
+    min-height: 0;
+  }
+
+  /* 头部工具条（渠道下拉 + 搜索 + 筛选）必须能换行，且搜索框不再有 160px 下限 */
+  .ext-market-search {
+    margin-left: 0;
+    flex: 1 1 100%;
+  }
+
+  .ext-market-search-input {
+    min-width: 0;
+    width: 100%;
+  }
+
+  /* 主题面板：两列开关改单列 */
+  .theme-panel-content {
+    grid-template-columns: 1fr;
+    padding: 14px;
+    gap: 12px;
+  }
+}

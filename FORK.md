@@ -391,7 +391,13 @@ bin 一套可执行，release+LTO 下每套都要走完整优化流水线 ——
    - 13 个写死像素宽的浮层（扩展市场 1280 / 主题 1100 / 库设置 760 …）统一 `calc(100vw - 16px)`；
    - 正文留白 24/20 → 12px，行号槽 56 → 32px，触摸目标 ≥44px，ribbon 允许竖滚；
    - 虚拟键盘改为收缩 `.container`（`--keyboard-height`），并用 `!important` 压掉
-     上游给 textarea 加的内联 `padding-bottom`。
+     上游给 textarea 加的内联 `padding-bottom`；
+   - 浮层内部也要跟着走：WebDAV（`.upl-grid` 130px 标签列 → 单列、输入框 `min-width:0`、
+     底部按钮换行）、扩展市场（`.ext-list` 三列 → 单列、搜索框去掉 160px 下限）、
+     主题面板（两列开关 → 单列）；
+   - **「最大化」= 收起左侧 ribbon**：Android 没有窗口最大化，fork 在 `#tabbar-row`
+     最左侧插一个按钮（桌面隐藏），切换 `body.ribbon-hidden` 并写 localStorage。
+     不复用 `#window-maximize`——它的点击已被上游绑成 `window.maximize()`，解不掉。
    `tests/mobile-layout.test.mjs` 会反向核对「CSS 里出现的每个 `#id` 在源码里都存在」——
    这一条就是上次 4 个选择器集体失效却全绿的漏洞。
 

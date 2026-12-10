@@ -195,3 +195,54 @@ test('移动端会打上 body.platform-mobile，且由上游挂载点调用', ()
     'mobile.ts 的 initMobileUI 没有调用 fork 布局'
   )
 })
+
+// ---------------------------------------------------------------------------
+// 4. 浮层内部：框够宽之后，内容也不能撑出去
+// ---------------------------------------------------------------------------
+
+test('WebDAV 设置：130px 标签列改单列，控件不再有宽度下限', () => {
+  // 实测症状：外层 .upl-dialog 已经满宽，但 .upl-grid 的 130px 标签列 + 输入框
+  // 在 360dp 上挤爆（标签 130 + gap 14 + 控件），右侧被裁。
+  assert.match(ruleFor(LAYOUT_CSS, '.upl-grid'), /grid-template-columns:\s*1fr;/, 'WebDAV 表单没有改成单列')
+  const inputs = ruleFor(LAYOUT_CSS, '.upl-grid input[type="text"]')
+  assert.match(inputs, /min-width:\s*0 !important/, '输入框仍有最小宽度，会顶破容器')
+  assert.match(ruleFor(LAYOUT_CSS, '.upl-actions'), /flex-wrap:\s*wrap/, '底部按钮不换行会横向溢出')
+  assert.match(ruleFor(LAYOUT_CSS, '.upl-inline-note'), /white-space:\s*normal/, '说明文字 nowrap 会撑宽整行')
+})
+
+test('扩展市场：卡片单列 + 搜索框可压缩', () => {
+  assert.match(ruleFor(LAYOUT_CSS, '.ext-list'), /grid-template-columns:\s*1fr/, '三列卡片在窄屏挤成一团')
+  assert.match(ruleFor(LAYOUT_CSS, '.ext-market-search-input'), /min-width:\s*0/, '搜索框 min-width:160px 会撑破头部')
+})
+
+test('主题面板：两列开关改单列', () => {
+  assert.match(ruleFor(LAYOUT_CSS, '.theme-panel-content'), /grid-template-columns:\s*1fr/)
+})
+
+// ---------------------------------------------------------------------------
+// 5. 「最大化」= 收起左侧 ribbon
+// ---------------------------------------------------------------------------
+
+test('最大化按钮：插在标签栏、切换 body.ribbon-hidden、状态持久化', () => {
+  const fn = LAYOUT_TS.match(/function installRibbonToggle\(\)[\s\S]*?\n}/)
+  assert.ok(fn, '没有 installRibbonToggle')
+  assert.match(fn[0], /getElementById\('tabbar-row'\)/, '按钮必须挂到真实存在的 #tabbar-row')
+  assert.match(fn[0], /'fork-maximize'/, '按钮 id 不是 fork-maximize')
+  assert.match(fn[0], /classList\.toggle\('ribbon-hidden'/, '没有切换 body.ribbon-hidden')
+  assert.match(fn[0], /localStorage/, '拿不到上次状态（重启后会弹回来）')
+  assert.ok(LAYOUT_TS.includes('installRibbonToggle()'), '装布局时没有调用它')
+})
+
+test('最大化按钮：桌面隐藏，窄屏收起 ribbon', () => {
+  // 同一个选择器在文件里出现两次（桌面 display:none / 媒体查询里 inline-flex），
+  // 所以要看「全部声明块」，不能只取第一处
+  const blocks = [...LAYOUT_CSS.matchAll(/\.fork-max-btn\s*\{([^}]*)\}/g)].map((m) => m[1])
+  assert.ok(blocks.some((b) => /display:\s*none/.test(b)), '桌面没有隐藏最大化按钮')
+  assert.ok(blocks.some((b) => /display:\s*inline-flex/.test(b)), '窄屏没有显示最大化按钮')
+
+  assert.match(
+    ruleFor(LAYOUT_CSS, 'body.ribbon-hidden .ribbon'),
+    /display:\s*none !important/,
+    'ribbon 没被真正藏掉'
+  )
+})

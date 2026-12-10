@@ -58,15 +58,63 @@ function installKeyboardProbe(): void {
 }
 
 /**
- * 装好移动端布局：body 标记 + 键盘探针。幂等，重复调用无副作用。
+ * Android 没有窗口最大化，把「最大化」定义成「收起左侧侧边工具栏（ribbon）」：
+ * 正文拿到整屏宽度，再点一次恢复。
+ *
+ * 不复用 #window-maximize：它的点击已经被上游绑成 window.maximize()
+ * （移动端没这概念，且无法解绑），复用会出现「按了既没反应又报错」。
+ * 所以自己造一个按钮，只在窄屏显示（见 mobileLayout.css）。
+ */
+const RIBBON_HIDDEN_KEY = 'fork:ribbon-hidden'
+
+function installRibbonToggle(): void {
+  const row = document.getElementById('tabbar-row')
+  if (!row) return
+  if (document.getElementById('fork-maximize')) return
+
+  const btn = document.createElement('button')
+  btn.id = 'fork-maximize'
+  btn.className = 'fork-max-btn'
+  btn.type = 'button'
+  btn.innerHTML =
+    '<svg viewBox="0 0 16 16" aria-hidden="true"><rect x="2.5" y="3" width="11" height="10" rx="1.5" fill="none" stroke="currentColor"/><path d="M7 3v10" stroke="currentColor"/></svg>'
+
+  const apply = (hidden: boolean) => {
+    document.body.classList.toggle('ribbon-hidden', hidden)
+    btn.classList.toggle('active', hidden)
+    btn.title = hidden ? '显示侧边工具栏' : '隐藏侧边工具栏'
+    btn.setAttribute('aria-label', btn.title)
+  }
+  let hidden = false
+  try {
+    hidden = localStorage.getItem(RIBBON_HIDDEN_KEY) === '1'
+  } catch {}
+  apply(hidden)
+
+  btn.addEventListener('click', () => {
+    hidden = !hidden
+    apply(hidden)
+    try {
+      localStorage.setItem(RIBBON_HIDDEN_KEY, hidden ? '1' : '0')
+    } catch {}
+  })
+
+  // 放在标签栏最左侧（标签栏本身是 flex 行）
+  row.insertBefore(btn, row.firstChild)
+}
+
+/**
+ * 装好移动端布局：body 标记 + 键盘探针 + 「最大化」按钮。幂等，重复调用无副作用。
  * `platform-mobile` 是给 CSS 之外的逻辑（以及横屏平板）用的判定位。
  */
 export function installForkMobileLayout(): void {
   try {
     document.body.classList.add('platform-mobile')
-    if (!(document.body as unknown as { __forkMobileLayout?: boolean }).__forkMobileLayout) {
-      ;(document.body as unknown as { __forkMobileLayout?: boolean }).__forkMobileLayout = true
+    const marker = document.body as unknown as { __forkMobileLayout?: boolean }
+    if (!marker.__forkMobileLayout) {
+      marker.__forkMobileLayout = true
       installKeyboardProbe()
+      installRibbonToggle()
     }
   } catch (e) {
     console.warn('[mobileLayout] 初始化失败:', e)
