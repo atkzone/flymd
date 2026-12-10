@@ -7,7 +7,8 @@ import './imePatch'
 performance.mark('flymd-app-start')
 const _startTime = performance.now()
 import './style.css'
-import './mobile.css'  // 移动端样式
+import './mobile.css'  // 移动端样式（上游那份，规则已失效，仅保留 FAB/遮罩）
+import './fork/mobileLayout.css'  // fork：窄屏真正的适配（必须在 mobile.css 之后，靠顺序覆盖其死规则）
 import { initThemeUI, applySavedTheme, updateChromeColorsForMode } from './theme'
 import { t, fmtStatus, getLocalePref, setLocalePref, getLocale, tLocale } from './i18n'
 import { getPasteUrlTitleFetchEnabled } from './core/pasteUrlTitle'

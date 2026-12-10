@@ -368,9 +368,9 @@ bin 一套可执行，release+LTO 下每套都要走完整优化流水线 ——
    - **扫描件 / 图片型 PDF 抽不出字**（那是 OCR 的活，本轮不做）；
    - 单份 PDF 超过 32MB 不解析（结构被截断只会解出乱码），Android 上超过 8MB 不读；
    - 前端抽取单文件 8s 超时，超时按「没有正文」处理。
-3. **Android**：APK 已能出（arm64），SAF 已真实实现（目录选择 / 列目录 / 文本+二进制读写 / 建删改名 / 持久化授权）。
+3. **Android**：APK 已能出（三 ABI 合一，`ANDROID_TARGETS="aarch64 armv7 x86_64"`），SAF 已真实实现（目录选择 / 列目录 / 文本+二进制读写 / 建删改名 / 持久化授权）。
    仍未做：
-   - 只出 arm64（`ANDROID_TARGETS=aarch64`），armv7/x86_64 未验证；
+   - armv7 / x86_64 只验证到「编出来 + `.so` 在包里」，**没在真机/模拟器上装过**；
    - 签名已支持正式 keystore（见下节），但**还没在店里真正发布过**：占位证书、包名、
      隐私政策这些上线材料都不在本轮范围；
    - 文件监听在 Android 上是 30s 轮询（非实时，且只在 App 前台跑）；
@@ -380,6 +380,20 @@ bin 一套可执行，release+LTO 下每套都要走完整优化流水线 ——
 5. P2P 只留了 `p2p.*` 命名空间，未实现。
 6. **构建时间代价**：已修（1.4.5.Modify26121005）。`main.rs` 现在是 4 行薄壳，
    release+LTO 不再把 2900 行编两遍 —— 机制见上节「构建结构：lib 是实现，bin 是薄壳」。
+7. **窄屏布局**：`src/fork/mobileLayout.css` + `mobileLayout.ts`（1.4.5.Modify26121007）。
+   上游 `src/mobile.css` 的 4 个媒体查询全部指向已废弃的 DOM（`#fileTreePanel` /
+   `.toolbar` / `.titlebar`），等于没适配，而基线那份不能改（冲突预算只给 8 行），
+   所以 fork 只在 `main.ts` 里加一行 import（**必须排在 `./mobile.css` 之后**），
+   用同优先级 + `!important` 覆盖它的死结论：
+   - 侧栏改成 `position: fixed` 的抽屉（`min(85vw, 320px)`，`z-index: 9999` 高于遮罩 9998）；
+     注意上游「文件库」按钮只摘 `.hidden`、不知道 `mobile-open`，所以还得有
+     `#library:not(.hidden) { transform: none }`；
+   - 13 个写死像素宽的浮层（扩展市场 1280 / 主题 1100 / 库设置 760 …）统一 `calc(100vw - 16px)`；
+   - 正文留白 24/20 → 12px，行号槽 56 → 32px，触摸目标 ≥44px，ribbon 允许竖滚；
+   - 虚拟键盘改为收缩 `.container`（`--keyboard-height`），并用 `!important` 压掉
+     上游给 textarea 加的内联 `padding-bottom`。
+   `tests/mobile-layout.test.mjs` 会反向核对「CSS 里出现的每个 `#id` 在源码里都存在」——
+   这一条就是上次 4 个选择器集体失效却全绿的漏洞。
 
 ## 6. 验证命令
 

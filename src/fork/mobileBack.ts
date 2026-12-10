@@ -64,7 +64,12 @@ export function handleAndroidBack(): boolean {
 /** 最小 DOM 契约：真 `document` 天然满足，单测里给桩对象 */
 export interface BackDom {
   getElementById(id: string): {
-    classList: { contains(token: string): boolean; remove(...tokens: string[]): void }
+    classList: {
+      contains(token: string): boolean
+      remove(...tokens: string[]): void
+      /** 可选：老桩对象可能只实现了 contains/remove */
+      add?(...tokens: string[]): void
+    }
   } | null
   body: { style: { overflow: string } }
 }
@@ -73,13 +78,18 @@ export interface BackDom {
  * 文件库抽屉（移动端把侧栏改成左侧抽屉）。
  * 判定与 `mobile.ts` 的 openDrawer/closeDrawer 用同一组 class，没有第二份状态，
  * 所以这里直接操作 DOM 不会和上游逻辑打架。
+ *
+ * 节点 id 是 `#library`：上游重构后 `#fileTreePanel` 已经不存在了，
+ * 旧写法永远查不到节点 ⇒ 抽屉开着按返回会直接退出 App。
  */
 export function closeLibraryDrawer(doc: BackDom): boolean {
-  const panel = doc.getElementById('fileTreePanel')
+  const panel = doc.getElementById('library')
   const overlay = doc.getElementById('drawerOverlay')
   const open = !!panel?.classList.contains('mobile-open') || !!overlay?.classList.contains('show')
   if (!open) return false
   panel?.classList.remove('mobile-open')
+  // 抽屉是「移出屏幕」而不是 display:none，补 hidden 保证横屏回到桌面布局时也不露出来
+  panel?.classList.add?.('hidden')
   overlay?.classList.remove('show')
   if (doc.body?.style) doc.body.style.overflow = ''
   return true

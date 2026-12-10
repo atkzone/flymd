@@ -7,10 +7,12 @@
 
 import { isMobile } from './platform'
 import { registerBackHandler } from './fork/mobileBack'
+import { installForkMobileLayout } from './fork/mobileLayout'
 
 // 初始化移动端 UI
 export function initMobileUI(): void {
   if (!isMobile()) return
+  installForkMobileLayout()
 
   // 创建 FAB
   createFAB()

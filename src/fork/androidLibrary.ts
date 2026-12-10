@@ -13,6 +13,7 @@ import { pickDirectory, persistUriPermission } from '../platform'
 import { getActiveLibraryRoot, upsertLibrary } from '../utils/library'
 import { isContentUri } from '../core/androidUri'
 import { fsBridge } from '../core/fsBridge'
+import { openDrawer } from './mobileLayout'
 import fileTree from '../fileTree'
 
 export async function isAndroidPlatform(): Promise<boolean> {
@@ -59,8 +60,11 @@ export async function ensureAndroidLibrary(): Promise<string | null> {
 }
 
 /**
- * 让「文件库」按钮在 Android 上先确保有库，再刷树。
- * 监听与上游 mobile.ts 的 FAB 事件并行（事件可以有多个监听者）。
+ * 让「文件库」按钮在 Android 上先确保有库，再刷树，最后把抽屉拉出来。
+ *
+ * 抽屉必须由这里打开：上游 platform-integration 的 FAB 分支调的是
+ * mobile.ts 的 openDrawer()，而它查的 `#fileTreePanel` 早已不存在 ⇒ 点了没反应。
+ * 这里监听同一个事件（事件允许多个监听者），用真实的 `#library` 补上这一步。
  */
 export function initAndroidLibraryEntry(): void {
   window.addEventListener('fab-action', ((e: CustomEvent) => {
@@ -70,6 +74,7 @@ export function initAndroidLibraryEntry(): void {
         const root = await ensureAndroidLibrary()
         if (!root) return
         await fileTree.refresh()
+        openDrawer()
       } catch (err) {
         console.warn('[android-library] 打开库失败:', err)
       }

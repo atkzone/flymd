@@ -174,6 +174,7 @@ function classNode(set) {
     classList: {
       contains: (token) => set.has(token),
       remove: (...tokens) => tokens.forEach((t) => set.delete(t)),
+      add: (...tokens) => tokens.forEach((t) => set.add(t)),
     },
   }
 }
@@ -183,8 +184,9 @@ function stubDom(open) {
   const overlayClasses = new Set(open ? ['show'] : [])
   return {
     doc: {
+      // 真实节点 id 是 #library（#fileTreePanel 早已不存在）
       getElementById: (id) =>
-        id === 'fileTreePanel' ? classNode(panelClasses) : id === 'drawerOverlay' ? classNode(overlayClasses) : null,
+        id === 'library' ? classNode(panelClasses) : id === 'drawerOverlay' ? classNode(overlayClasses) : null,
       querySelector: () => null, // 没有弹层
       body: { style: { overflow: 'hidden' } },
     },
@@ -202,6 +204,7 @@ test('文件库抽屉：开着才消费返回，关掉后同步清 body.overflow
   const opened = stubDom(true)
   assert.equal(mod.closeLibraryDrawer(opened.doc), true)
   assert.equal(opened.panelClasses.has('mobile-open'), false)
+  assert.equal(opened.panelClasses.has('hidden'), true, '抽屉关掉后要补 hidden，否则横屏回桌面布局会露出来')
   assert.equal(opened.overlayClasses.has('show'), false)
   assert.equal(opened.doc.body.style.overflow, '', '抽屉关闭后必须还原滚动')
 })
@@ -408,7 +411,7 @@ test('installAndroidBack：弹层开着时返回键不碰抽屉', () => {
   const doc = {
     querySelector: layers.doc.querySelector,
     getElementById: (id) =>
-      id === 'fileTreePanel' ? classNode(panelClasses) : id === 'drawerOverlay' ? classNode(overlayClasses) : null,
+      id === 'library' ? classNode(panelClasses) : id === 'drawerOverlay' ? classNode(overlayClasses) : null,
     body: { style: { overflow: 'hidden' } },
   }
   const win = {}

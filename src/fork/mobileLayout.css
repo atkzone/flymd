@@ -1,0 +1,153 @@
+/*
+  Android / 窄屏「界面跟随屏幕宽度」—— fork 自有样式。
+
+  为什么单独开文件：上游 src/mobile.css 的媒体查询全部指向已废弃的 DOM
+  （#fileTreePanel / .toolbar / .titlebar），改它既要删掉 250 行死规则、
+  又会被「上游改动预算」门禁按冲突面计费。所以基线那份一行不动，
+  这里补真正的适配，靠 import 顺序（main.ts 里在本文件之前导入 mobile.css）
+  用同优先级 + !important 覆盖掉它的错误结论。
+
+  改动必须配 tests/mobile-layout.test.mjs：CSS 里出现的每个 #id 都要能在
+  源码里找到，防止再一次指向已经改名的节点。
+*/
+
+@media (max-width: 768px) {
+  /* ── 先纠正上游那份死规则 ─────────────────────────────────────────── */
+  /* 上游：#editor / #preview 的 height 是 calc(100vh - 48px)，减的是早已不存在的
+     顶部工具栏；再加上键盘弹出时的收缩，正文会顶出一屏。这里改回跟随容器。 */
+  #editor,
+  #preview {
+    width: 100% !important;
+    height: 100% !important;
+  }
+
+  /* ── 库侧栏：全宽抽屉 ────────────────────────────────────────────── */
+  /* 上游侧栏是固定 240px 的绝对定位面板，360dp 屏上直接吃掉 2/3 宽度。 */
+  #library {
+    position: fixed !important;
+    top: 0;
+    bottom: 0;
+    left: 0;
+    right: auto !important;
+    width: min(85vw, 320px) !important;
+    transform: translateX(-100%);
+    transition: transform 0.28s ease;
+    z-index: 9999; /* 必须高于 .drawer-overlay 的 9998，否则被遮罩盖住 */
+    box-shadow: 2px 0 12px rgba(0, 0, 0, 0.35);
+    border-left: none;
+    border-right: 1px solid var(--border);
+  }
+
+  #library.mobile-open {
+    transform: none;
+  }
+
+  /* 上游「文件库」按钮是直接摘 .hidden（它不知道 mobile-open 这回事）⇒
+     只要不是 hidden 就必须在屏幕内，否则点按钮看着像没反应。 */
+  #library:not(.hidden) {
+    transform: none;
+  }
+
+  /* 拖拽调宽的 8px 命中区在手机上只会挡住边缘返回手势 */
+  .lib-resize-handle {
+    display: none !important;
+  }
+
+  /* ── 正文留白 ───────────────────────────────────────────────────── */
+  /* 24/20px 的桌面留白在 360dp 下等于每行白扔 4 个字 */
+  .editor {
+    --editor-pad-x: 12px;
+    --editor-pad-top: 12px;
+    /* 上游 TS 会在键盘弹出时给 textarea 内联 padding-bottom（把正文顶出一屏），
+       内联样式只能靠 !important 压回去 */
+    padding-bottom: var(--editor-pad-bottom) !important;
+  }
+
+  .preview {
+    padding-left: 12px;
+    padding-right: 12px;
+    padding-top: 12px;
+  }
+
+  /* 行号槽 56px 太宽，窄屏只留得下 3 位数 */
+  .editor-shell,
+  .container:not(.wysiwyg):not(.wysiwyg-v2) .editor-shell {
+    --editor-line-gutter-width: 32px;
+  }
+
+  /* 键盘弹出：收缩容器高度，而不是给 editor 加 padding（后者无法精确复位） */
+  .container {
+    height: calc(100% - 36px - var(--keyboard-height, 0px)) !important;
+  }
+
+  /* ── 浮层：宽度跟屏幕走 ─────────────────────────────────────────── */
+  /* 上游这些对话框写死 1280 / 1100 / 680 / 620px，窄屏上左右同时被裁 */
+  .ext-dialog,
+  .theme-panel,
+  .about-dialog,
+  .upl-dialog,
+  .lib-settings-dialog,
+  .plugin-menu-manager-dialog,
+  #update-overlay .link-dialog {
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 16px) !important;
+  }
+
+  /* min-width:340px 在 320dp 机型上直接横向溢出 */
+  #find-replace-panel {
+    min-width: 0 !important;
+    width: calc(100vw - 16px) !important;
+  }
+
+  /* ── 触摸尺寸与滚动 ─────────────────────────────────────────────── */
+  .ribbon-btn,
+  .lib-action-btn,
+  .lib-vault-btn {
+    min-width: 44px !important;
+    min-height: 44px !important;
+  }
+
+  /* 按钮多、屏幕矮：允许 ribbon 竖向滚动，别把底部设置键挤出屏 */
+  .ribbon {
+    width: 44px;
+    min-width: 44px;
+    overflow-y: auto;
+    overflow-x: hidden;
+    scrollbar-width: none;
+  }
+
+  .ribbon::-webkit-scrollbar {
+    display: none;
+  }
+
+  .statusbar {
+    font-size: 11px;
+    padding-left: 8px;
+    padding-right: 8px;
+  }
+
+  /* 移动端没有窗口装饰，边缘拖拽热区只会误触 */
+  .focus-trigger-zone {
+    display: none;
+  }
+
+  html,
+  body {
+    overscroll-behavior: none;
+    -webkit-text-size-adjust: 100%;
+  }
+
+  #editor,
+  #preview,
+  #library {
+    -webkit-overflow-scrolling: touch;
+    overscroll-behavior: contain;
+  }
+
+  /* FAB 让开底部手势条 */
+  .fab-container {
+    bottom: calc(16px + env(safe-area-inset-bottom, 0px));
+    right: 16px;
+  }
+}
